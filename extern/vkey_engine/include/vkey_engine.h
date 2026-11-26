@@ -21,7 +21,7 @@ extern "C" {
 #endif
 
 /* Bump when the ABI changes; check against vkey_engine_abi_version(). */
-#define VKEY_ENGINE_ABI_VERSION 10u
+#define VKEY_ENGINE_ABI_VERSION 11u
 
 /* ABI v6 runtime-artifact identity status. */
 #define VKEY_ENGINE_RUNTIME_OK                   0u
@@ -43,6 +43,9 @@ extern "C" {
 #define VKEY_FEAT_SPELL_CHECK          (1u << 4)
 #define VKEY_FEAT_ALLOW_ENGLISH_BYPASS (1u << 5)
 #define VKEY_FEAT_ALLOW_ZWJF           (1u << 6)
+/* Together with SPELL_CHECK, enables bounded dictionary-backed vowel-order
+ * repair at commit. Exact known/user words and explicit input guards win;
+ * unknown intentional spellings may need user-dictionary protection. */
 #define VKEY_FEAT_SPELL_SUGGEST        (1u << 7)
 /* Opt out of commit-time raw restoration; older callers retain the default. */
 #define VKEY_FEAT_DISABLE_AUTO_RESTORE (1u << 8)
@@ -279,6 +282,36 @@ void vkey_user_dictionary_destroy(VKeyUserDictionary *dictionary);
  * so the caller may destroy `dictionary` immediately. */
 bool vkey_engine_set_user_dictionary(
     VKeyEngine *engine, const VKeyUserDictionary *dictionary);
+
+/* --- ABI v11: preceding boundary metadata ---------------------------------
+ * Added in ABI 11. Present only when vkey_engine_abi_version() >= 11. */
+
+/* Sets or clears the boundary character that immediately preceded the active
+ * composition (i.e. at the start of the current composing token/word, NOT
+ * immediately preceding the caret mid-composition).
+ *
+ * For example, pass '.' when the active token immediately follows a dot boundary
+ * without whitespace (e.g. "draw.io" or "schema.bans"). This disables Vietnamese
+ * composition and spell correction for the entire token so identifier / domain
+ * suffixes stay literal.
+ *
+ * Host lifecycle contract:
+ * - The host sets this boundary once before or when starting a new composition
+ *   token based on the separator preceding the token start.
+ * - The host MUST retain this boundary value throughout the entire composition
+ *   of the token. Do NOT update or clear it per-caret as keystrokes are appended;
+ *   clearing it mid-composition (e.g. after the first letter) causes subsequent
+ *   keys like 's' in "bans" to compose as Vietnamese ("bán") instead of staying literal.
+ * - The engine automatically resets this boundary to 0 when the composition ends
+ *   via vkey_engine_commit_utf16(), vkey_engine_reset(), or
+ *   vkey_engine_clear_context().
+ * - Pass 0 to clear explicitly (e.g. when the caret moves away from the boundary
+ *   before a new composition begins). */
+void vkey_engine_set_preceding_boundary(VKeyEngine *engine, uint32_t codepoint);
+
+/* Returns the active boundary character immediately preceding the start of the
+ * active composition, or 0 if none is set. */
+uint32_t vkey_engine_preceding_boundary(const VKeyEngine *engine);
 
 #ifdef __cplusplus
 } /* extern "C" */

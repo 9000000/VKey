@@ -418,6 +418,7 @@ HRESULT KeyEventSink::OnTestKeyDownImpl(ITfContext* pContext, WPARAM wParam, LPA
                     static_cast<UINT>(wParam));
             pEngineController_->Commit(pContext);
         }
+        pEngineController_->SetPrecedingBoundary(L'\0');
         *pfEaten = FALSE;
         return S_OK;
     }
@@ -618,12 +619,26 @@ HRESULT KeyEventSink::OnTestKeyDownImpl(ITfContext* pContext, WPARAM wParam, LPA
         if (IsCaretNavigationKey(vk)) {
             pEngineController_->ClearContext();
         }
+        const bool shift = (GetKeyState(VK_SHIFT) & 0x8000) != 0;
+        if ((vk == VK_OEM_PERIOD && !shift) || vk == VK_DECIMAL) {
+            pEngineController_->SetPrecedingBoundary(L'.');
+        }
         *pfEaten = FALSE;
         return S_OK;
     }
 
-    if (!wantKey && IsCaretNavigationKey(vk)) {
-        pEngineController_->ClearContext();
+    if (!wantKey) {
+        if (IsCaretNavigationKey(vk)) {
+            pEngineController_->ClearContext();
+        }
+        const bool shift = (GetKeyState(VK_SHIFT) & 0x8000) != 0;
+        if ((vk == VK_OEM_PERIOD && !shift) || vk == VK_DECIMAL) {
+            pEngineController_->SetPrecedingBoundary(L'.');
+        } else if (!IsBareModifierKey(vk)) {
+            pEngineController_->SetPrecedingBoundary(L'\0');
+        }
+        *pfEaten = FALSE;
+        return S_OK;
     }
 
     *pfEaten = wantKey ? TRUE : FALSE;
@@ -737,6 +752,7 @@ HRESULT KeyEventSink::OnKeyDownImpl(ITfContext* pContext, WPARAM wParam, LPARAM 
                     static_cast<UINT>(wParam));
             pEngineController_->Commit(pContext);
         }
+        pEngineController_->SetPrecedingBoundary(L'\0');
         *pfEaten = FALSE;
         return S_OK;
     }
@@ -935,6 +951,10 @@ HRESULT KeyEventSink::OnKeyDownImpl(ITfContext* pContext, WPARAM wParam, LPARAM 
         if (IsCaretNavigationKey(vk)) {
             pEngineController_->ClearContext();
         }
+        const bool shift = (GetKeyState(VK_SHIFT) & 0x8000) != 0;
+        if ((vk == VK_OEM_PERIOD && !shift) || vk == VK_DECIMAL) {
+            pEngineController_->SetPrecedingBoundary(L'.');
+        }
         // Reaching here with a live buffer means the host skipped OnTestKeyDown
         // (Chromium family) — in every other host the test phase already
         // committed, so the buffer is empty and this branch never runs there.
@@ -974,6 +994,12 @@ HRESULT KeyEventSink::OnKeyDownImpl(ITfContext* pContext, WPARAM wParam, LPARAM 
         lastPassthroughBsObservedVk_ = 0;
         if (IsCaretNavigationKey(vk)) {
             pEngineController_->ClearContext();
+        }
+        const bool shift = (GetKeyState(VK_SHIFT) & 0x8000) != 0;
+        if ((vk == VK_OEM_PERIOD && !shift) || vk == VK_DECIMAL) {
+            pEngineController_->SetPrecedingBoundary(L'.');
+        } else if (!IsBareModifierKey(vk)) {
+            pEngineController_->SetPrecedingBoundary(L'\0');
         }
         *pfEaten = FALSE;
         return S_OK;

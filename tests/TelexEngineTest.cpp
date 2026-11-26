@@ -3772,6 +3772,15 @@ TEST_F(AutoRestoreTest, InvalidWord_ReturnsRaw) {
     EXPECT_EQ(engine_->Commit(), L"basl");
 }
 
+TEST_F(AutoRestoreTest, Bienr_InvalidWord_PeekIsComposed_CommitReturnsRaw) {
+    // "bienr" (b-i-e-r-n) → engine composes "biẻn" on screen, but syllable is
+    // phonotactically invalid without circumflex ê, so Commit() auto-restores to "bienr".
+    // Verbatim commit (e.g. temp-off toggle) uses Peek() to lock the on-screen text (#282).
+    TypeString(*engine_, L"bienr");
+    EXPECT_EQ(engine_->Peek(), L"biẻn");
+    EXPECT_EQ(engine_->Commit(), L"bienr");
+}
+
 TEST_F(AutoRestoreTest, ValidWord_ReturnsComposed) {
     // "bas" → "bá" is valid Vietnamese → return composed
     TypeString(*engine_, L"bas");
@@ -4428,6 +4437,14 @@ TEST_F(AutoRestoreTest, StrokeD_Bypass_HD_NoExclusion) {
     EXPECT_EQ(engine_->Commit(), L"hđ");
 }
 
+TEST_F(AutoRestoreTest, StrokeD_HDSD_RemainsLiteralAcronym) {
+    // "hdsd" (hướng dẫn sử dụng) — 'd' at index 1 is not immediately preceding
+    // the second 'd' ('s' intervenes). Should not stroke to "hđs" or "hđsd".
+    TypeString(*engine_, L"hdsd");
+    EXPECT_EQ(engine_->Peek(), L"hdsd");
+    EXPECT_EQ(engine_->Commit(), L"hdsd");
+}
+
 TEST_F(AutoRestoreTest, StrokeD_Bypass_SDT_NoExclusion) {
     // "sddt" → "sđt" — abbreviation for "số điện thoại"
     TypeString(*engine_, L"sddt");
@@ -4494,6 +4511,292 @@ TEST_F(AutoRestoreTest, SeedFromText_UppercasePreserved_Facebook) {
     // After cap fix, raw = "Facebook" == composed → return composed.
     EXPECT_TRUE(engine_->SeedFromText(L"Facebook"));
     EXPECT_EQ(engine_->Commit(), L"Facebook");
+}
+
+TEST_F(AutoRestoreTest, SeedFromText_IncompleteSyllable_RestoresRaw_BanBackspaceToBa) {
+    // "bân" seeded (e.g. revive after space + BS), then BS to "bâ", then Commit (space).
+    // In Vietnamese phonology, "bâ" is an incomplete syllable (ValidPrefix) because 'â'
+    // requires a coda. AutoRestore must restore full Telex raw keys "baa", not "ba".
+    ASSERT_TRUE(engine_->SeedFromText(L"bân"));
+    engine_->Backspace();
+    EXPECT_EQ(engine_->Peek(), L"bâ");
+    EXPECT_EQ(engine_->Commit(), L"baa");
+}
+
+TEST_F(AutoRestoreTest, SeedFromText_IncompleteSyllable_RestoresRaw_BanTonedCircumflexToBaas) {
+    // "bấn" seeded, then BS to "bấ", then Commit.
+    // AutoRestore must restore full Telex raw keys "baas", preserving circumflex and tone.
+    ASSERT_TRUE(engine_->SeedFromText(L"bấn"));
+    engine_->Backspace();
+    EXPECT_EQ(engine_->Peek(), L"bấ");
+    EXPECT_EQ(engine_->Commit(), L"baas");
+}
+
+TEST_F(AutoRestoreTest, SeedFromText_ToneEscape_AppendsLiteralAtTail_DoesNotReorder) {
+    // Seed "bánh", Backspace to "bán", then type 's'.
+    // Synthetic tone provenance must not reorder the escaping literal before consonants;
+    // it must append at the cursor position producing "bans", not "basn".
+    ASSERT_TRUE(engine_->SeedFromText(L"bánh"));
+    engine_->Backspace();
+    ASSERT_EQ(engine_->Peek(), L"bán");
+    engine_->PushChar(L's');
+    EXPECT_EQ(engine_->Peek(), L"bans");
+}
+
+TEST_F(AutoRestoreTest, FreshInput_ToneEscape_RetainsConsumedTonePosition) {
+    // Verify that genuine live typing retains in-place escape at the consumed position.
+    TypingEngine engine;
+    for (wchar_t c : std::wstring(L"basn")) engine.PushChar(c);
+    EXPECT_EQ(engine.Peek(), L"bán");
+    engine.PushChar(L's');
+    EXPECT_EQ(engine.Peek(), L"basn");
+
+    TypingEngine afterCoda;
+    for (wchar_t c : std::wstring(L"bans")) afterCoda.PushChar(c);
+    EXPECT_EQ(afterCoda.Peek(), L"bán");
+    afterCoda.PushChar(L's');
+    EXPECT_EQ(afterCoda.Peek(), L"bans");
+}
+
+TEST_F(AutoRestoreTest, SeedFromText_UserDefined_UsesConfiguredModifierAndTone) {
+    // UserDefined keymap with 6 = VniCircumflex, 1 = ToneAcute.
+    // Direct input: "ba61" -> "bấ", commit -> "ba61".
+    // Seed "bấn" -> Backspace to "bấ" -> commit -> "ba61" (not "baas").
+    TypingConfig config;
+    config.inputMethod = InputMethod::UserDefined;
+    config.spellCheckEnabled = true;
+    config.autoRestoreEnabled = true;
+    config.customKeyMap[L'6'] = TypingAction::VniCircumflex;
+    config.customKeyMap[L'1'] = TypingAction::ToneAcute;
+
+    TypingEngine direct(config);
+    for (wchar_t c : std::wstring(L"ba61")) direct.PushChar(c);
+    EXPECT_EQ(direct.Peek(), L"bấ");
+    EXPECT_EQ(direct.Commit(), L"ba61");
+
+    TypingEngine seeded(config);
+    ASSERT_TRUE(seeded.SeedFromText(L"bấn"));
+    seeded.Backspace();
+    EXPECT_EQ(seeded.Peek(), L"bấ");
+    EXPECT_EQ(seeded.Commit(), L"ba61");
+}
+
+TEST_F(AutoRestoreTest, SeedFromText_UserDefined_ToneEscape_AppendsLiteralAtTail) {
+    TypingConfig config;
+    config.inputMethod = InputMethod::UserDefined;
+    config.spellCheckEnabled = true;
+    config.autoRestoreEnabled = true;
+    config.customKeyMap[L'6'] = TypingAction::VniCircumflex;
+    config.customKeyMap[L'1'] = TypingAction::ToneAcute;
+
+    TypingEngine engine(config);
+    ASSERT_TRUE(engine.SeedFromText(L"bánh"));
+    engine.Backspace();
+    ASSERT_EQ(engine.Peek(), L"bán");
+    engine.PushChar(L'1');
+    EXPECT_EQ(engine.Peek(), L"ban1");
+}
+
+TEST_F(AutoRestoreTest, SeedFromText_UserDefined_CombiningModifierPreferredOverInsert) {
+    // Keymap with w = HornW, ] = HornInsertU.
+    // Combining action (HornW) must be preferred over insert action (HornInsertU)
+    // when retaining base letter, yielding "luwb" instead of "lu]b".
+    TypingConfig config;
+    config.inputMethod = InputMethod::UserDefined;
+    config.spellCheckEnabled = true;
+    config.autoRestoreEnabled = true;
+    config.customKeyMap[L'w'] = TypingAction::HornW;
+    config.customKeyMap[L']'] = TypingAction::HornInsertU;
+
+    TypingEngine seeded(config);
+    ASSERT_TRUE(seeded.SeedFromText(L"lưng"));
+    seeded.Backspace();
+    seeded.Backspace();
+    ASSERT_EQ(seeded.Peek(), L"lư");
+    seeded.PushChar(L'b');
+    ASSERT_EQ(seeded.Peek(), L"lưb");
+    EXPECT_EQ(seeded.Commit(), L"luwb");
+}
+
+TEST_F(AutoRestoreTest, SeedFromText_UserDefined_DirectInsertActionReplacesBase) {
+    // Keymap with q = InsertACircumflex.
+    // Direct insertion action produces modified vowel directly without base 'a'.
+    // Seed "bân" -> Backspace -> Commit returns "bq" (not "baa").
+    TypingConfig config;
+    config.inputMethod = InputMethod::UserDefined;
+    config.spellCheckEnabled = true;
+    config.autoRestoreEnabled = true;
+    config.customKeyMap[L'q'] = TypingAction::InsertACircumflex;
+
+    TypingEngine direct(config);
+    for (wchar_t c : std::wstring(L"bq")) direct.PushChar(c);
+    ASSERT_EQ(direct.Peek(), L"bâ");
+    EXPECT_EQ(direct.Commit(), L"bq");
+
+    TypingEngine seeded(config);
+    ASSERT_TRUE(seeded.SeedFromText(L"bân"));
+    seeded.Backspace();
+    ASSERT_EQ(seeded.Peek(), L"bâ");
+    EXPECT_EQ(seeded.Commit(), L"bq");
+}
+
+TEST_F(AutoRestoreTest, SeedFromText_UserDefined_BracketInsertionPreservesCase) {
+    // Bracket insertion (HornInsertO/U) must preserve letter case:
+    // lowercase ']' -> "l]b" for "lưb", uppercase '}' -> "l}b" for "lƯb".
+    for (bool upper : {false, true}) {
+        SCOPED_TRACE(upper);
+        TypingConfig config;
+        config.inputMethod = InputMethod::UserDefined;
+        config.spellCheckEnabled = true;
+        config.autoRestoreEnabled = true;
+        config.customKeyMap[L']'] = TypingAction::HornInsertU;
+
+        const std::wstring raw = upper ? L"l}b" : L"l]b";
+        const std::wstring rendered = upper ? L"lƯb" : L"lưb";
+
+        TypingEngine direct(config);
+        for (wchar_t c : raw) direct.PushChar(c);
+        ASSERT_EQ(direct.Peek(), rendered);
+        EXPECT_EQ(direct.Commit(), raw);
+
+        TypingEngine seeded(config);
+        ASSERT_TRUE(seeded.SeedFromText(upper ? L"lƯng" : L"lưng"));
+        seeded.Backspace();
+        seeded.Backspace();
+        seeded.PushChar(L'b');
+        ASSERT_EQ(seeded.Peek(), rendered);
+        const std::wstring restored = seeded.Commit();
+        EXPECT_EQ(restored, raw);
+
+        TypingEngine replay(config);
+        for (wchar_t c : restored) replay.PushChar(c);
+        EXPECT_EQ(replay.Peek(), rendered);
+    }
+}
+
+TEST_F(AutoRestoreTest, SeedFromText_UserDefined_MatchingCaseBracketBeatsOppositeFixedCaseAction) {
+    // When both InsertUHorn (lowercase-only) and HornInsertU (bracket) are mapped,
+    // reconstructing uppercase Ư must select matching-case bracket '}' rather than
+    // opposite-case fixed action 'Q' (which would replay as lowercase ư).
+    TypingConfig config;
+    config.inputMethod = InputMethod::UserDefined;
+    config.spellCheckEnabled = true;
+    config.autoRestoreEnabled = true;
+    config.customKeyMap[L'q'] = TypingAction::InsertUHorn;
+    config.customKeyMap[L']'] = TypingAction::HornInsertU;
+
+    TypingEngine direct(config);
+    for (wchar_t c : std::wstring(L"l}b")) direct.PushChar(c);
+    ASSERT_EQ(direct.Peek(), L"lƯb");
+    EXPECT_EQ(direct.Commit(), L"l}b");
+
+    TypingEngine seeded(config);
+    ASSERT_TRUE(seeded.SeedFromText(L"lƯng"));
+    seeded.Backspace();
+    seeded.Backspace();
+    seeded.PushChar(L'b');
+    ASSERT_EQ(seeded.Peek(), L"lƯb");
+    const std::wstring restored = seeded.Commit();
+    EXPECT_EQ(restored, L"l}b");
+
+    TypingEngine replay(config);
+    for (wchar_t c : restored) replay.PushChar(c);
+    EXPECT_EQ(replay.Peek(), L"lƯb");
+}
+
+TEST_F(AutoRestoreTest, SeedFromText_UserDefined_FixedCaseInsertionUsesItsConfiguredCase) {
+    // Fixed-case insertion actions (e.g. InsertACircumflex / InsertACircumflexUpper)
+    // should match only when the configured case matches the seeded character.
+    for (bool upper : {false, true}) {
+        SCOPED_TRACE(upper);
+        TypingConfig config;
+        config.inputMethod = InputMethod::UserDefined;
+        config.spellCheckEnabled = true;
+        config.autoRestoreEnabled = true;
+        config.customKeyMap[L'q'] = upper ? TypingAction::InsertACircumflexUpper
+                                          : TypingAction::InsertACircumflex;
+
+        TypingEngine direct(config);
+        for (wchar_t c : std::wstring(L"bq")) direct.PushChar(c);
+        ASSERT_EQ(direct.Peek(), upper ? L"bÂ" : L"bâ");
+        EXPECT_EQ(direct.Commit(), L"bq");
+
+        TypingEngine seeded(config);
+        ASSERT_TRUE(seeded.SeedFromText(upper ? L"bÂn" : L"bân"));
+        seeded.Backspace();
+        EXPECT_EQ(seeded.Commit(), L"bq");
+    }
+}
+
+TEST_F(AutoRestoreTest, SeedFromText_UserDefined_SkipCaselessTriggerWhenUppercaseAlternativeExists) {
+    // When a caseless key (e.g. ';' or '0') precedes a case-encoding key (e.g. ']')
+    // in customKeyMap for HornInsertU, uppercase reconstruction must skip the
+    // caseless key (which cannot encode uppercase intent) and pick the bracket key '}'.
+    for (wchar_t key : std::wstring(L";0")) {
+        for (bool upper : {false, true}) {
+            SCOPED_TRACE(::testing::Message() << "key=" << static_cast<int>(key) << " upper=" << upper);
+            TypingConfig config;
+            config.inputMethod = InputMethod::UserDefined;
+            config.spellCheckEnabled = true;
+            config.autoRestoreEnabled = true;
+            config.customKeyMap[static_cast<size_t>(key)] = TypingAction::HornInsertU;
+            config.customKeyMap[L']'] = TypingAction::HornInsertU;
+
+            const std::wstring rendered = upper ? L"lƯb" : L"lưb";
+            const std::wstring raw = upper ? L"l}b" : std::wstring(L"l") + key + L'b';
+
+            TypingEngine direct(config);
+            for (wchar_t c : raw) direct.PushChar(c);
+            ASSERT_EQ(direct.Peek(), rendered);
+            EXPECT_EQ(direct.Commit(), raw);
+
+            TypingEngine seeded(config);
+            ASSERT_TRUE(seeded.SeedFromText(upper ? L"lƯng" : L"lưng"));
+            seeded.Backspace();
+            seeded.Backspace();
+            seeded.PushChar(L'b');
+            ASSERT_EQ(seeded.Peek(), rendered);
+            const std::wstring restored = seeded.Commit();
+            EXPECT_EQ(restored, raw);
+
+            TypingEngine replay(config);
+            for (wchar_t c : restored) replay.PushChar(c);
+            EXPECT_EQ(replay.Peek(), rendered);
+        }
+    }
+}
+
+TEST_F(AutoRestoreTest, SeedFromText_UserDefined_AlphabeticHornInsertRetainsCase) {
+    // When HornInsertU is mapped to an alphabetic key (e.g. 'q'),
+    // reconstruction uses 'q' for lowercase and 'Q' for uppercase.
+    for (bool upper : {false, true}) {
+        SCOPED_TRACE(upper);
+        TypingConfig config;
+        config.inputMethod = InputMethod::UserDefined;
+        config.spellCheckEnabled = true;
+        config.autoRestoreEnabled = true;
+        config.customKeyMap[L'q'] = TypingAction::HornInsertU;
+
+        const std::wstring raw = upper ? L"lQb" : L"lqb";
+        const std::wstring rendered = upper ? L"lƯb" : L"lưb";
+
+        TypingEngine direct(config);
+        for (wchar_t c : raw) direct.PushChar(c);
+        ASSERT_EQ(direct.Peek(), rendered);
+        EXPECT_EQ(direct.Commit(), raw);
+
+        TypingEngine seeded(config);
+        ASSERT_TRUE(seeded.SeedFromText(upper ? L"lƯng" : L"lưng"));
+        seeded.Backspace();
+        seeded.Backspace();
+        seeded.PushChar(L'b');
+        const std::wstring restored = seeded.Commit();
+        EXPECT_EQ(restored, raw);
+
+        TypingEngine replay(config);
+        for (wchar_t c : restored) replay.PushChar(c);
+        EXPECT_EQ(replay.Peek(), rendered);
+    }
 }
 
 // ============================================================================

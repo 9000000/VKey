@@ -4,6 +4,7 @@
 #include <gtest/gtest.h>
 
 #include "core/MacroCase.h"
+#include "core/engine/TypingEngine.h"
 #include "core/engine/VietnameseTables.h"
 
 namespace NextKey::Macro {
@@ -989,6 +990,173 @@ TEST(ReplacementDocumentTextTest, CrossCommitIncludesTheEarlierWords) {
     ASSERT_TRUE(plan.matched);
     EXPECT_EQ(ReplacementDocumentText(plan, f.prevComp, true, f.trigger), L"xin vn");
     EXPECT_EQ(plan.shortcut, L"xin vn.");
+}
+
+TEST(MacroTailInsideWordTest, OrphanTailRawBufferDoesNotMatchOverLongerComposition) {
+    PlanFixture f;
+    f.table[L"k"] = L"không";
+    f.raw = L"k";
+    f.prevComp = L"hook";
+    f.crossCommit = false;
+    f.trigger = L' ';
+    EXPECT_FALSE(f.Run().matched);
+}
+
+TEST(MacroTailInsideWordTest, OrphanTailRawBufferWithPunctuationTriggerRejected) {
+    PlanFixture f;
+    f.table[L"k."] = L"không";
+    f.raw = L"k.";
+    f.prevComp = L"hook";
+    f.crossCommit = false;
+    f.trigger = L'.';
+    EXPECT_FALSE(f.Run().matched);
+}
+
+TEST(MacroTailInsideWordTest, QuickStartExpansionIsAllowed) {
+    PlanFixture f;
+    f.table[L"f"] = L"phở";
+    f.raw = L"f";
+    f.prevComp = L"ph";
+    f.crossCommit = false;
+    f.trigger = L' ';
+    EXPECT_TRUE(f.Run().matched);
+}
+
+class MacroQuickConsonantTest : public ::testing::TestWithParam<bool> {
+protected:
+    void ExpectRawShortcutMatches(bool quickStart, bool quickEnd,
+                                  const wchar_t* raw, const wchar_t* composed,
+                                  bool allowZwjf = false) {
+        TypingConfig config;
+        config.quickStartConsonant = quickStart;
+        config.quickEndConsonant = quickEnd;
+        config.allowZwjf = allowZwjf;
+        TypingEngine engine(config);
+        for (wchar_t ch : std::wstring(raw)) engine.PushChar(ch);
+        ASSERT_EQ(engine.Peek(), composed);
+
+        PlanFixture f;
+        f.table[raw] = L"expanded";
+        f.raw = raw;
+        f.prevComp = engine.Peek();
+        // Printable triggers are tracked before Plan; Space is not appended.
+        f.trigger = GetParam() ? L'.' : L' ';
+        if (GetParam()) f.raw += f.trigger;
+
+        const auto plan = f.Run();
+        ASSERT_TRUE(plan.matched);
+        EXPECT_EQ(plan.shortcut, raw);
+        EXPECT_EQ(plan.expansion, L"expanded");
+        EXPECT_EQ(plan.bsCount, f.prevComp.size());
+        EXPECT_FALSE(plan.isPartOfMacro);
+    }
+};
+
+TEST_P(MacroQuickConsonantTest, QuickStartOnlyKeepsRawShortcut) {
+    ExpectRawShortcutMatches(true, false, L"fan", L"phan");
+}
+
+TEST_P(MacroQuickConsonantTest, QuickEndOnlyKeepsRawShortcut) {
+    ExpectRawShortcutMatches(false, true, L"bag", L"bang");
+}
+
+TEST_P(MacroQuickConsonantTest, QuickStartAndEndKeepRawShortcut) {
+    const struct {
+        const wchar_t* raw;
+        const wchar_t* composed;
+    } cases[] = {
+        {L"fag", L"phang"},
+        {L"jah", L"gianh"},
+        {L"wak", L"quach"},
+    };
+    for (const auto& test : cases) {
+        SCOPED_TRACE(::testing::Message() << "raw shortcut: " << test.raw);
+        ExpectRawShortcutMatches(true, true, test.raw, test.composed);
+    }
+}
+
+TEST_P(MacroQuickConsonantTest, TelexBracketsWithQuickEndConsonantAllowed) {
+    const struct {
+        const wchar_t* raw;
+        const wchar_t* composed;
+    } cases[] = {
+        {L"[ag", L"ơang"},
+        {L"]ag", L"ưang"},
+    };
+    for (const auto& test : cases) {
+        SCOPED_TRACE(::testing::Message() << "raw shortcut: " << test.raw);
+        ExpectRawShortcutMatches(false, true, test.raw, test.composed);
+    }
+}
+
+TEST_P(MacroQuickConsonantTest, ForeignConsonantsKeptWithQuickEndAllowed) {
+    const struct {
+        const wchar_t* raw;
+        const wchar_t* composed;
+    } cases[] = {
+        {L"fag", L"fang"},
+        {L"jag", L"jang"},
+    };
+    for (const auto& test : cases) {
+        SCOPED_TRACE(::testing::Message() << "raw shortcut: " << test.raw);
+        ExpectRawShortcutMatches(false, true, test.raw, test.composed, /*allowZwjf=*/true);
+    }
+}
+
+INSTANTIATE_TEST_SUITE_P(
+    SpaceAndPunctuationTriggers, MacroQuickConsonantTest, ::testing::Bool(),
+    [](const ::testing::TestParamInfo<bool>& info) {
+        return info.param ? "Punctuation" : "Space";
+    });
+
+TEST(MacroTailInsideWordTest, FullWordMatchingRawBufferMatches) {
+    PlanFixture f;
+    f.table[L"k"] = L"không";
+    f.raw = L"k";
+    f.prevComp = L"k";
+    f.crossCommit = false;
+    f.trigger = L' ';
+    EXPECT_TRUE(f.Run().matched);
+}
+
+TEST(MacroTailInsideWordTest, OrphanTailInsideWordEndingInSameConsonantRejected) {
+    PlanFixture f;
+    f.table[L"k"] = L"không";
+    f.raw = L"k";
+    f.prevComp = L"ok";
+    f.crossCommit = false;
+    f.trigger = L' ';
+    EXPECT_FALSE(f.Run().matched);
+}
+
+TEST(MacroTailInsideWordTest, OrphanTailInsideWordWithQuickEndConsonantRejected) {
+    PlanFixture f;
+    f.table[L"nh"] = L"nhanh";
+    f.raw = L"nh";
+    f.prevComp = L"anh";
+    f.crossCommit = false;
+    f.trigger = L' ';
+    EXPECT_FALSE(f.Run().matched);
+}
+
+TEST(MacroTailInsideWordTest, QuickEndConsonantExpansionAloneIsAllowed) {
+    PlanFixture f;
+    f.table[L"ak"] = L"ách";
+    f.raw = L"ak";
+    f.prevComp = L"ach";
+    f.crossCommit = false;
+    f.trigger = L' ';
+    EXPECT_TRUE(f.Run().matched);
+}
+
+TEST(MacroTailInsideWordTest, CombinedQuickStartAndEndExpansionsAllowed) {
+    PlanFixture f;
+    f.table[L"fag"] = L"nội dung";
+    f.raw = L"fag";
+    f.prevComp = L"phang";
+    f.crossCommit = false;
+    f.trigger = L' ';
+    EXPECT_TRUE(f.Run().matched);
 }
 
 }  // namespace

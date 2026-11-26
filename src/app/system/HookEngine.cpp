@@ -169,6 +169,11 @@ namespace {
     }
 }
 
+[[nodiscard]] static bool IsBareModifierVk(DWORD vk) noexcept {
+    const uint32_t canonical = CanonicalModifierVk(vk);
+    return IsModifierKey(canonical) || canonical == VK_CAPITAL;
+}
+
 // Pack the cached modifier booleans into a HotkeyRegistry-style bitmask.
 [[nodiscard]] uint32_t ComputeModMask(bool ctrl, bool shift, bool alt, bool win) noexcept {
     uint32_t mask = 0;
@@ -508,13 +513,14 @@ void HookEngine::ToggleVietnameseMode() noexcept {
 
 void HookEngine::SetCodeTable(CodeTable ct) {
     std::lock_guard<std::mutex> _lock(stateMutex_);
-    // Commit any pending composition before switching
-    if (ct != currentCodeTable_.load(std::memory_order_acquire) && engine_->Count() > 0) {
-        CommitComposition(true);
+    // Commit any pending composition and clear undo stack before switching
+    if (ct != currentCodeTable_.load(std::memory_order_acquire)) {
+        if (engine_->Count() > 0) {
+            CommitComposition(CommitMode::Verbatim);
+        }
+        CancelCommitUndo();
+        currentCodeTable_.store(ct, std::memory_order_release);
     }
-
-    currentCodeTable_.store(ct, std::memory_order_release);
-
 }
 
 CodeTable HookEngine::GetCodeTable() const noexcept {
@@ -912,12 +918,6 @@ void HookEngine::ReloadFromToml() {
 // ═══════════════════════════════════════════════════════════
 
 namespace {
-// Hard cap on the raw macro-tracking buffer. No macro key is remotely this long
-// (config caps keys at 32), so a buffer past this can't match anything — clear it
-// rather than let a trigger-less keystroke stream grow it unbounded and slow the
-// per-key macro lookup on the hot path.
-constexpr size_t kMaxRawMacroBuffer = 128;
-
 // SEH filter: log the structured-exception code, then execute the handler.
 // Kept at file scope (no C++ locals) so it is safe to call from an __except
 // filter expression. Runs in the LL-hook thread of VKeyApp.
@@ -1297,6 +1297,9 @@ LRESULT HookEngine::LowLevelMouseProcImpl(int nCode, WPARAM wParam, LPARAM lPara
                 self->otherKeyPressed_ = true;
                 for (int i = 0; i < kModCount; ++i) self->modTapCount_[i] = 0;
                 self->modComboSeen_ = false;
+                if (self->hotkeyManager_) {
+                    self->hotkeyManager_->ContaminateChord();
+                }
 
                 // REGRESSION TRAP — DO NOT UNCOMMENT (see LowLevelKeyboardProc
                 // above for the full rationale). Mouse path includes a writer
@@ -1710,7 +1713,7 @@ HookEngine::KeyOutcome HookEngine::HandlePreDispatch(DWORD vkCode, bool vnMode,
     if (!IsModifierKey(CanonicalModifierVk(vkCode))
         && hotkeysSnap->Matches(Intent::ToggleEnabled, vkCode, currentMods,
                                  /*isDoubleTap=*/false, /*keyUp=*/false)) {
-        if (engine_->Count() > 0) CommitComposition(true);
+        if (engine_->Count() > 0) CommitComposition(CommitMode::Verbatim);
         tempEngineOff_ = !tempEngineOff_;
         CancelCommitUndo();
         HOOK_LOG(L"  TOGGLE-DOWN (vk=0x%02X mods=0x%02X): tempEngineOff_=%d",
@@ -1968,11 +1971,19 @@ HookEngine::KeyOutcome HookEngine::DispatchKeyAction(DWORD vkCode, bool cachedSh
             }
         }
 
+        const bool dropLexicon = Macro::IsVerbatimCommitTrigger(VkToMacroChar(vkCode));
         bool restored = CommitComposition(
-            Macro::IsVerbatimCommitTrigger(VkToMacroChar(vkCode)));
+            dropLexicon ? CommitMode::NoLexicon : CommitMode::Normal);
 
-        if (IsCaretNavigationKey(vkCode) && engine_) {
-            engine_->ClearContext();
+        if (engine_) {
+            const wchar_t boundaryChar =
+                ((vkCode == VK_OEM_PERIOD && !cachedShift) || vkCode == VK_DECIMAL)
+                    ? L'.'
+                    : L'\0';
+            engine_->SetPrecedingBoundary(boundaryChar);
+            if (IsCaretNavigationKey(vkCode)) {
+                engine_->ClearContext();
+            }
         }
 
         if (!savedMacroBuffer.empty()) {
@@ -2082,6 +2093,14 @@ HookEngine::KeyOutcome HookEngine::DispatchKeyAction(DWORD vkCode, bool cachedSh
         return KeyOutcome::Eat;
     }
 
+    if (engine_) {
+        if ((vkCode == VK_OEM_PERIOD && !cachedShift) || vkCode == VK_DECIMAL) {
+            engine_->SetPrecedingBoundary(L'.');
+        } else if (!IsBareModifierVk(vkCode)) {
+            engine_->SetPrecedingBoundary(L'\0');
+        }
+    }
+
     return KeyOutcome::Pass;
 }
 
@@ -2114,7 +2133,7 @@ bool HookEngine::ProcessKeyUp(DWORD vkCode, DWORD /*flags*/) {
 
         auto fireToggleEnabled = [&](const wchar_t* reason) {
             if (engine_->Count() > 0) {
-                CommitComposition(true);
+                CommitComposition(CommitMode::Verbatim);
             }
             tempEngineOff_ = !tempEngineOff_;
             // Clear commit-undo state on both enable and disable: modifier-only
@@ -2485,9 +2504,10 @@ void HookEngine::HandleBackspace() {
     }
 }
 
-bool HookEngine::CommitComposition(bool verbatim) {
+bool HookEngine::CommitComposition(CommitMode mode) {
     VKEY_ASSERT_HOOK_THREAD();
-    HOOK_LOG(L"  CommitComposition (count=%zu, prev='%s')", engine_->Count(), previousComposition_.c_str());
+    HOOK_LOG(L"  CommitComposition (count=%zu, prev='%s', mode=%d)",
+             engine_->Count(), previousComposition_.c_str(), static_cast<int>(mode));
 
     // Check quick consonant BEFORE Commit() resets the engine.
     // Words ending in active quick consonant (e.g., rienn→rieng) are excluded
@@ -2499,18 +2519,24 @@ bool HookEngine::CommitComposition(bool verbatim) {
     // Snapshot lives in CommitEntry.rawInput for post-BS ESC restore.
     std::wstring rawSnapshot = engine_->PeekRaw();
     // Uncorrected commit == the engine's rendered text; Commit() clears it.
-    std::wstring rendered = verbatim ? engine_->Peek() : std::wstring{};
+    std::wstring rendered = (mode != CommitMode::Normal) ? engine_->Peek() : std::wstring{};
 
     std::wstring committed = engine_->Commit();
-    if (engine_->LastCommitWasCorrected()) {
-        HOOK_LOG(L"  CommitComposition: lexicon-corrected, text='%s' verbatim=%d",
-                 committed.c_str(), verbatim ? 1 : 0);
-        if (verbatim) committed = std::move(rendered);
+    if (mode == CommitMode::Verbatim) {
+        HOOK_LOG(L"  CommitComposition: verbatim lock, text='%s' (discarded '%s')",
+                 rendered.c_str(), committed.c_str());
+        committed = std::move(rendered);
+    } else if (mode == CommitMode::NoLexicon && engine_->LastCommitWasCorrected()) {
+        HOOK_LOG(L"  CommitComposition: lexicon-corrected, text='%s' (NoLexicon)",
+                 committed.c_str());
+        committed = std::move(rendered);
     }
 
     bool restored = false;
     // Auto-restore: if Commit() returned different text than what's on screen,
-    // replace the displayed text (e.g., "gôgle" → "google")
+    // replace the displayed text (e.g., "gôgle" → "google").
+    // Under CommitMode::Verbatim, committed == rendered == previousComposition_,
+    // so AutoRestore never fires.
     if (!previousComposition_.empty() && committed != previousComposition_) {
         HOOK_LOG(L"  AutoRestore: '%s' → '%s'", previousComposition_.c_str(), committed.c_str());
         DispatchCoordinator(0, 0, committed);
@@ -2518,7 +2544,7 @@ bool HookEngine::CommitComposition(bool verbatim) {
     }
 
     // Push to commit stack for multi-word backward replay.
-    // Skip if: quick consonant active, or empty history.
+    // Skip if: verbatim lock, quick consonant active, or empty history.
     // AutoRestore commits ARE pushed (with text=committed to match screen) so BS
     // can revive Vietnamese composition — user typing 'gõt'+SPACE → AutoRestore
     // 'goxt' was previously a dead-end (engine state discarded, raw BS bypassed
@@ -2527,7 +2553,9 @@ bool HookEngine::CommitComposition(bool verbatim) {
     // into broken Vietnamese state; user can ESC restore-raw or keep BS to
     // recover. Net: Vietnamese intent (the common case) now works correctly.
     commitState_.SetPushedToStack(false);
-    if (!wasQuickConsonant && !commitState_.History().empty()) {
+    if (mode == CommitMode::Verbatim) {
+        CancelCommitUndo();
+    } else if (!wasQuickConsonant && !commitState_.History().empty()) {
         CommitEntry entry;
         entry.history = commitState_.History();
         if (restored) {
@@ -4089,7 +4117,7 @@ void HookEngine::ApplyToggleVNOnHookThread() {
 
     // Commit pending composition (skip if CJK-suppressed — engine inactive).
     if (!focus_.LayoutSuppressed() && engine_->Count() > 0) {
-        CommitComposition(true);
+        CommitComposition(CommitMode::Verbatim);
     }
     CancelCommitUndo();
     digitLedWord_ = false;
@@ -4291,7 +4319,8 @@ void HookEngine::RefreshBrowserRouteOnHookThread(bool forceRead, bool notifyCall
         && vietnameseMode_.load(std::memory_order_acquire) != (modeTarget != 0);
     if (!routeChanged && !modeChanged) return;
 
-    if (engine_ && engine_->Count() > 0) CommitComposition(true);
+    if (engine_ && engine_->Count() > 0) CommitComposition(CommitMode::Verbatim);
+    CancelCommitUndo();
     if (modeChanged) {
         vietnameseMode_.store(modeTarget != 0, std::memory_order_release);
     }

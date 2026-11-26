@@ -500,6 +500,16 @@ bool EngineController::HandleKey(ITfContext* pContext, UINT vkCode) {
         // PrepareBackspaceRevive (and passed the English-word gate). Wire up
         // composition covering the cached range, then apply backspace.
         if (HasPendingRevive()) {
+            if (IsMacroTrackingEnabled()) {
+                const std::wstring raw = MatchingRawForCommittedWord(pendingReviveWord_);
+                const std::wstring_view word = !raw.empty() ? raw : pendingReviveWord_;
+                rawMacroBuffer_ = Macro::RawBufferForRevive(rawMacroBuffer_, word);
+                wasFirstCharAutoCapped_ = false;
+                if (!rawMacroBuffer_.empty()) {
+                    rawMacroBuffer_.pop_back();
+                    if (rawMacroBuffer_.empty()) ClearMacroTracking();
+                }
+            }
             auto* pSession = new ReviveCompositionEditSession(
                 pContext, &compositionMgr_, engine_.get(),
                 pendingReviveWord_, pendingReviveRange_,
@@ -622,6 +632,7 @@ bool EngineController::HandleKey(ITfContext* pContext, UINT vkCode) {
     if (IsEngineDigitKey(vkCode) && engine_->Count() > 0) {
         wchar_t ch = static_cast<wchar_t>(vkCode);  // VK '0'-'9' = 0x30-0x39 = L'0'-L'9'
         TSF_LOG(L"HandleKey: pushing VNI digit '%c'", ch);
+        TrackMacroCharacter(ch);
         engine_->PushChar(ch);
 
         std::wstring composition = engine_->Peek();
@@ -681,6 +692,7 @@ void EngineController::Commit(ITfContext* pContext) {
 
     // Reset engine state AFTER the edit session completes (synchronous)
     engine_->Reset();
+    engine_->SetPrecedingBoundary(L'\0');
     digitLedWord_ = false;
     ClearMacroTracking();
 
@@ -718,6 +730,11 @@ void EngineController::CommitWithChar(ITfContext* pContext, wchar_t appendChar) 
 
     // Reset engine state AFTER the edit session completes (synchronous)
     engine_->Reset();
+    if (appendChar == L'.') {
+        engine_->SetPrecedingBoundary(L'.');
+    } else {
+        engine_->SetPrecedingBoundary(L'\0');
+    }
     digitLedWord_ = false;
     ClearMacroTrackingAfterCommit();
 
