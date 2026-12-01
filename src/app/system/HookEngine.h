@@ -29,12 +29,12 @@
 #include "core/pipeline/IMacroExecutor.h"
 #include "core/pipeline/Coordinator.h"
 #include "core/pipeline/OutputChannel.h"
+#include "core/EchoBuffer.h"
 #include "core/InputQueueDecision.h"
 #include "core/PhysicalInputQueue.h"
 #include <Windows.h>
 #include <array>
 #include <atomic>
-#include <bitset>
 #include <chrono>
 #include <cstdint>
 #include <functional>
@@ -396,7 +396,9 @@ private:
     // - Normal: auto-restore + lexicon correction both active.
     // - NoLexicon: drops lexicon correction (token-glued trigger), auto-restore still applies.
     // - Verbatim: commits on-screen text verbatim without modification (toggle, switch code table, temp-off).
-    bool CommitComposition(CommitMode mode = CommitMode::Normal);
+    bool CommitComposition(CommitMode mode = CommitMode::Normal,
+                           std::wstring* outCommittedText = nullptr,
+                           std::size_t* outCommittedBs = nullptr);
     void ResetComposition();
     // Commit-undo mutators (HookEngineCommitUndo.cpp)
     void CancelCommitUndo();   // commitState_.Cancel()
@@ -776,6 +778,8 @@ private:
     // configSnapshot_->macroTable / ->spaceMacroKeys now.)
     static constexpr size_t kMaxRawMacroBuffer = 128;
     std::wstring rawMacroBuffer_;
+    std::wstring committedMacroText_;
+    std::size_t  committedMacroBsCount_ = 0;
 
     // Macro undo on Backspace (issue #264)
     struct MacroUndoState {
@@ -889,6 +893,7 @@ private:
     bool modWinDown_ = false;
     bool otherKeyPressed_ = false;
     bool isAutorepeatBs_ = false;        // True when VK_BACK is rapidly repeating (<80ms without KeyUp)
+    bool bsPhysicallyDown_ = false;      // True while VK_BACK is held without intervening KeyUp
     DWORD lastDownVk_ = 0;               // Last key-down VK code for autorepeat detection
     DWORD lastBackspaceTs_ = 0;          // Timestamp of previous VK_BACK down
     // Latched true the moment a *second* modifier joins an existing modifier
@@ -911,28 +916,15 @@ private:
                             bool lctrl, bool rctrl,
                             bool lalt, bool ralt,
                             bool lwin, bool rwin);
+    [[nodiscard]] bool NeedsDrain() const noexcept;
     void DrainInputQueue();
     void ProcessQueuedKey(const QueuedPhysicalKey& key);
     void ReplayPhysicalKeyEvent(const QueuedPhysicalKey& key) noexcept;
-    void RecordEmergencyRelease(DWORD vkCode, DWORD scanCode, DWORD flags) noexcept;
-    void DrainEmergencyReleases() noexcept;
-
-    std::array<QueuedPhysicalKey, 256> emergencyReleases_{};
-    std::bitset<256> emergencyPending_{};
-    size_t emergencyCount_ = 0;
 
     // Echo-Matching Buffer (Task 3.3 & Issues 4, 5):
     // Tracks recently dispatched synthetic keys to match and consume echo events
     // when third-party software (RDP, anticheat) strips dwExtraInfo.
-    struct EchoEntry {
-        DWORD vkCode = 0;
-        DWORD scanCode = 0;
-        bool isUp = false;
-        DWORD timestamp = 0;
-    };
-    static constexpr size_t kMaxEchoEntries = 64;
-    std::array<EchoEntry, kMaxEchoEntries> echoBuffer_{};
-    size_t echoCount_ = 0;
+    EchoBuffer echoBuffer_{};
 
     void RecordEchoEvent(DWORD vkCode, DWORD scanCode, bool isUp) noexcept;
     void RecordDispatchedEvents(const INPUT* events, UINT count) noexcept;

@@ -6,6 +6,7 @@
 
 #include <array>
 #include <bitset>
+#include <cassert>
 #include <cstddef>
 #include <cstdint>
 #include <new>
@@ -49,67 +50,36 @@ public:
 
     /// Enqueue a physical key event arriving while output injection is in-flight.
     /// Returns false when a DOWN cannot be retained under memory pressure.
+    /// Marks HasLostEvents() iff a DOWN event is evicted or rejected (never on
+    /// harmless Grow() or successful zero-alloc emergency release buffering).
     bool Enqueue(const QueuedPhysicalKey& key) {
-        if (count_ + emergencyCount_ >= kNormalCapacity) {
-            overflowed_ = true;
-        }
-
         // Always migrate any pending emergency releases into any free slots in buffer_ first
         TryMigrateEmergencyToRing();
 
         // If emergency releases are pending, no newer key-down can be enqueued ahead of them
         if (emergencyCount_ > 0) {
-            overflowed_ = true;
             if (key.isDown) {
                 // If there is an older isDown in buffer_, evict it to allow an emergency release to migrate in
-                for (size_t i = 0; i < count_; ++i) {
-                    const size_t idx = (head_ + i) % buffer_.size();
-                    if (buffer_[idx].isDown) {
-                        if (i == 0) {
-                            head_ = (head_ + 1) % buffer_.size();
-                            --count_;
-                        } else {
-                            for (size_t j = i; j + 1 < count_; ++j) {
-                                const size_t curr = (head_ + j) % buffer_.size();
-                                const size_t next = (head_ + j + 1) % buffer_.size();
-                                buffer_[curr] = buffer_[next];
-                            }
-                            --count_;
-                        }
-                        TryMigrateEmergencyToRing();
-                        break;
-                    }
+                if (EvictOldestDown()) {
+                    TryMigrateEmergencyToRing();
                 }
                 // Newer key-down is rejected: cannot overtake pending emergency releases under OOM
+                lostEvents_ = true;
                 return false;
             }
             // Newer key-up (release) is appended to emergency FIFO behind earlier releases
-            return PushEmergencyRelease(key);
+            if (!PushEmergencyRelease(key)) {
+                lostEvents_ = true;
+                return false;
+            }
+            return true;
         }
 
         if (count_ >= kHardCeiling) {
-            overflowed_ = true;
             // Ceiling pressure: search for the oldest key-down to evict.
             // Key-up (release) events MUST NEVER be evicted so host applications
             // never experience stuck keys.
-            for (size_t i = 0; i < count_; ++i) {
-                const size_t idx = (head_ + i) % buffer_.size();
-                if (buffer_[idx].isDown) {
-                    if (i == 0) {
-                        head_ = (head_ + 1) % buffer_.size();
-                        --count_;
-                    } else {
-                        // Shift remaining elements forward in the circular buffer
-                        for (size_t j = i; j + 1 < count_; ++j) {
-                            const size_t curr = (head_ + j) % buffer_.size();
-                            const size_t next = (head_ + j + 1) % buffer_.size();
-                            buffer_[curr] = buffer_[next];
-                        }
-                        --count_;
-                    }
-                    break;
-                }
-            }
+            (void)EvictOldestDown();
         }
 
         // Only grow when the buffer has no free slots left.
@@ -120,37 +90,23 @@ public:
                 }
                 Grow();
             } catch (const std::bad_alloc&) {
-                overflowed_ = true;
                 // Buffer cannot grow due to memory pressure.
                 // Emergency fallback: try to evict the oldest key-down to make room without allocation.
-                bool evicted = false;
-                for (size_t i = 0; i < count_; ++i) {
-                    const size_t idx = (head_ + i) % buffer_.size();
-                    if (buffer_[idx].isDown) {
-                        if (i == 0) {
-                            head_ = (head_ + 1) % buffer_.size();
-                            --count_;
-                        } else {
-                            for (size_t j = i; j + 1 < count_; ++j) {
-                                const size_t curr = (head_ + j) % buffer_.size();
-                                const size_t next = (head_ + j + 1) % buffer_.size();
-                                buffer_[curr] = buffer_[next];
-                            }
-                            --count_;
-                        }
-                        evicted = true;
-                        break;
-                    }
-                }
+                const bool evicted = EvictOldestDown();
                 if (!evicted) {
                     // All slots in the buffer are releases and memory cannot be allocated.
                     if (!key.isDown) {
                         // Crucial guarantee: KEY-UP (RELEASE) EVENTS MUST NEVER BE LOST!
                         // Even under total memory exhaustion, store this release in the fixed-capacity
                         // zero-allocation emergency FIFO so it can be replayed in order.
-                        return PushEmergencyRelease(key);
+                        if (!PushEmergencyRelease(key)) {
+                            lostEvents_ = true;
+                            return false;
+                        }
+                        return true;
                     }
                     // Only key-down events can be rejected under catastrophic OOM
+                    lostEvents_ = true;
                     return false;
                 }
             }
@@ -174,12 +130,12 @@ public:
         return buffer_.size();
     }
 
-    [[nodiscard]] bool HasOverflowed() const noexcept {
-        return overflowed_;
+    [[nodiscard]] bool HasLostEvents() const noexcept {
+        return lostEvents_;
     }
 
-    void ClearOverflow() noexcept {
-        overflowed_ = false;
+    void ClearLostEvents() noexcept {
+        lostEvents_ = false;
     }
 
     [[nodiscard]] bool Pop(QueuedPhysicalKey& outKey) noexcept {
@@ -218,7 +174,7 @@ public:
         emergencyHead_ = 0;
         emergencyCount_ = 0;
         emergencyPending_.reset();
-        overflowed_ = false;
+        lostEvents_ = false;
     }
 
     void SetSimulateAllocationFailureForTesting(bool simulate) noexcept {
@@ -226,6 +182,28 @@ public:
     }
 
 private:
+    bool EvictOldestDown() noexcept {
+        for (size_t i = 0; i < count_; ++i) {
+            const size_t idx = (head_ + i) % buffer_.size();
+            if (buffer_[idx].isDown) {
+                if (i == 0) {
+                    head_ = (head_ + 1) % buffer_.size();
+                } else {
+                    // Shift remaining elements forward in the circular buffer
+                    for (size_t j = i; j + 1 < count_; ++j) {
+                        const size_t curr = (head_ + j) % buffer_.size();
+                        const size_t next = (head_ + j + 1) % buffer_.size();
+                        buffer_[curr] = buffer_[next];
+                    }
+                }
+                --count_;
+                lostEvents_ = true;
+                return true;
+            }
+        }
+        return false;
+    }
+
     void Grow() {
         const size_t newCap = buffer_.empty() ? kNormalCapacity : buffer_.size() * 2;
         std::vector<QueuedPhysicalKey> newBuf(newCap);
@@ -243,6 +221,7 @@ private:
         // cannot take the full-and-unset branch below, regardless of key count.
         if (!emergencyPending_.test(vk)) {
             if (emergencyCount_ >= kEmergencyCapacity) {
+                assert(false && "PhysicalInputQueue emergency capacity invariant violated");
                 return false;
             }
             emergencyPending_.set(vk);
@@ -290,7 +269,7 @@ private:
     std::vector<QueuedPhysicalKey> buffer_;
     size_t head_ = 0;
     size_t count_ = 0;
-    bool overflowed_ = false;
+    bool lostEvents_ = false;
     bool simulateAllocationFailure_ = false;
 
     // Zero-allocation fallback FIFO for key-up (release) events under severe memory exhaustion

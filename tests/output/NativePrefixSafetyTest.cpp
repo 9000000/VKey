@@ -302,6 +302,7 @@ TEST_P(NativePrefixSafetyTest, CjkLayoutDoesNotTreatAnAsciiMappingAsProofOfInser
 TEST_P(NativePrefixSafetyTest, DeadUnmappedAndMultiUnitTranslationsDoNotAddADeletion) {
     for (int length : {-1, 0, 2}) {
         SCOPED_TRACE(length);
+        Internal::ResetNativePrefixCacheForTesting();
         // Exercise the actual selector; the API seam supplies host translation failures.
         translationLength = length;
         Internal::g_toUnicodeEx = [](UINT, UINT, const BYTE*, LPWSTR text, int, UINT flags, HKL) -> int {
@@ -383,6 +384,63 @@ TEST_P(NativePrefixSafetyTest, PartialUnicodePairIsReleasedBeforeRestoringContro
     EXPECT_EQ(batches.back()[1].ki.dwFlags & KEYEVENTF_KEYUP, 0u);
     EXPECT_EQ(std::accumulate(synthCounterDeltas.begin(), synthCounterDeltas.end(), 0), 4);
     EXPECT_TRUE(sleepDelays.empty());
+}
+
+TEST_P(NativePrefixSafetyTest, CachedLayoutSkipsRepeatedToUnicodeExProbesUntilLayoutChanges) {
+    static HKL activeLayout = nullptr;
+    static int toUnicodeCalls = 0;
+    activeLayout = reinterpret_cast<HKL>(static_cast<ULONG_PTR>(0x04090409));
+    toUnicodeCalls = 0;
+
+    Internal::g_nativePrefixLayout = []() noexcept -> HKL { return activeLayout; };
+    Internal::g_mapVirtualKeyEx = [](UINT vk, UINT, HKL) -> UINT {
+        return vk == 'A' ? 0x1Eu : 0x30u;
+    };
+    Internal::g_toUnicodeEx = [](UINT vk, UINT, const BYTE* state, LPWSTR text,
+                                 int, UINT, HKL) -> int {
+        ++toUnicodeCalls;
+        text[0] = static_cast<wchar_t>((state[VK_CAPITAL] & 1) != 0
+            ? vk : vk + (L'a' - L'A'));
+        return 1;
+    };
+
+    auto injector = MakeInjector();
+    ASSERT_TRUE(injector->Replace(1, L"đ"));
+    EXPECT_EQ(toUnicodeCalls, 2);  // caps=0 and caps=1 probe for 'A'
+
+    ASSERT_TRUE(injector->Replace(1, L"đ"));
+    EXPECT_EQ(toUnicodeCalls, 2);  // cached for same HKL
+
+    activeLayout = reinterpret_cast<HKL>(static_cast<ULONG_PTR>(0x04070407));
+    ASSERT_TRUE(injector->Replace(1, L"đ"));
+    EXPECT_EQ(toUnicodeCalls, 4);  // layout changed -> re-probes once
+}
+
+TEST_P(NativePrefixSafetyTest, NonLatinLayoutCachesNegativeProbesAcrossCalls) {
+    static int toUnicodeCalls = 0;
+    toUnicodeCalls = 0;
+    Internal::g_nativePrefixLayout = []() noexcept -> HKL {
+        return reinterpret_cast<HKL>(static_cast<ULONG_PTR>(0x04190419));  // Russian
+    };
+    Internal::g_mapVirtualKeyEx = [](UINT vk, UINT, HKL) -> UINT {
+        return vk == 'A' ? 0x1Eu : (vk == 'B' ? 0x30u : 0x2Eu);
+    };
+    Internal::g_toUnicodeEx = [](UINT, UINT, const BYTE*, LPWSTR text,
+                                 int, UINT, HKL) -> int {
+        ++toUnicodeCalls;
+        text[0] = L'\x0444';  // Cyrillic character, not ASCII 'A'/'B'/'C'
+        return 1;
+    };
+
+    auto injector = MakeInjector();
+    ASSERT_TRUE(injector->Replace(1, L"đ"));
+    EXPECT_EQ(capturedInputs.size(), 4u);
+    EXPECT_EQ(toUnicodeCalls, 3);  // 1 probe each for 'A', 'B', 'C'
+
+    capturedInputs.clear();
+    ASSERT_TRUE(injector->Replace(1, L"đ"));
+    EXPECT_EQ(capturedInputs.size(), 4u);
+    EXPECT_EQ(toUnicodeCalls, 3);  // negative probes cached -> 0 new calls
 }
 
 INSTANTIATE_TEST_SUITE_P(Channels, NativePrefixSafetyTest, ::testing::Bool());

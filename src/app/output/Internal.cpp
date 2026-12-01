@@ -26,9 +26,26 @@ struct ActiveSynthBatch {
     ActiveSynthBatch& operator=(const ActiveSynthBatch&) = delete;
 };
 
+struct NativePrefixFocusCache {
+    HWND foreground = nullptr;
+    HWND focusHwnd = nullptr;
+    DWORD focusedThread = 0;
+    DWORD lastProbeTick = 0;
+};
+
+constexpr DWORD kNativePrefixFocusCacheTtlMs = 1000;
+thread_local NativePrefixFocusCache g_nativePrefixFocusCache{};
+
 HKL QueryNativePrefixLayout() noexcept {
     const HWND foreground = ::GetForegroundWindow();
     if (foreground == nullptr) return nullptr;
+    const DWORD now = ::GetTickCount();
+    if (g_nativePrefixFocusCache.foreground == foreground &&
+        g_nativePrefixFocusCache.focusedThread != 0 &&
+        ::IsWindow(g_nativePrefixFocusCache.focusHwnd) &&
+        (now - g_nativePrefixFocusCache.lastProbeTick) < kNativePrefixFocusCacheTtlMs) {
+        return ::GetKeyboardLayout(g_nativePrefixFocusCache.focusedThread);
+    }
     const DWORD foregroundThread = ::GetWindowThreadProcessId(foreground, nullptr);
     if (foregroundThread == 0) return nullptr;
     GUITHREADINFO info{};
@@ -37,7 +54,9 @@ HKL QueryNativePrefixLayout() noexcept {
         return nullptr;
     }
     const DWORD focusedThread = ::GetWindowThreadProcessId(info.hwndFocus, nullptr);
-    return focusedThread != 0 ? ::GetKeyboardLayout(focusedThread) : nullptr;
+    if (focusedThread == 0) return nullptr;
+    g_nativePrefixFocusCache = {foreground, info.hwndFocus, focusedThread, now};
+    return ::GetKeyboardLayout(focusedThread);
 }
 
 struct NativePrefixKey {
@@ -45,22 +64,52 @@ struct NativePrefixKey {
     WORD scan{};
 };
 
+struct NativePrefixLayoutCache {
+    HKL layout = nullptr;
+    bool isCjk = false;
+    struct Candidate {
+        WORD scan = 0;
+        bool probed = false;
+        bool valid = false;
+    };
+    std::array<Candidate, 3> candidates{};  // 'A', 'B', 'C'
+};
+
+thread_local NativePrefixLayoutCache g_nativePrefixCache{};
+
 NativePrefixKey SelectNativePrefix() noexcept {
     HKL layout = nullptr;
-    for (const WORD vk : {kNativePrintablePrefixVk, WORD{'B'}, WORD{'C'}}) {
+    constexpr std::array<WORD, 3> kCandidates = {kNativePrintablePrefixVk, WORD{'B'}, WORD{'C'}};
+    for (std::size_t idx = 0; idx < kCandidates.size(); ++idx) {
+        const WORD vk = kCandidates[idx];
         if (IsInFlightKeyDown(vk) || (g_getAsyncKeyState(vk) & 0x8000) != 0) continue;
         if (layout == nullptr) {
             layout = g_nativePrefixLayout();
             if (layout == nullptr) return {};
-            // An IME can compose native letters even when ToUnicodeEx maps
-            // them to ASCII. Do not assume one deletable unit on CJK layouts.
-            const WORD language = PRIMARYLANGID(LOWORD(reinterpret_cast<ULONG_PTR>(layout)));
-            if (language == LANG_JAPANESE || language == LANG_CHINESE || language == LANG_KOREAN) {
+            if (g_nativePrefixCache.layout != layout) {
+                g_nativePrefixCache = {};
+                g_nativePrefixCache.layout = layout;
+                // An IME can compose native letters even when ToUnicodeEx maps
+                // them to ASCII. Do not assume one deletable unit on CJK layouts.
+                const WORD language = PRIMARYLANGID(LOWORD(reinterpret_cast<ULONG_PTR>(layout)));
+                g_nativePrefixCache.isCjk =
+                    (language == LANG_JAPANESE || language == LANG_CHINESE || language == LANG_KOREAN);
+            }
+            if (g_nativePrefixCache.isCjk) {
                 return {};
             }
         }
-        const auto scan = static_cast<WORD>(::MapVirtualKeyExW(vk, MAPVK_VK_TO_VSC, layout));
-        if (scan == 0) continue;
+        auto& cached = g_nativePrefixCache.candidates[idx];
+        if (cached.probed) {
+            if (cached.valid) return {vk, cached.scan};
+            continue;
+        }
+        const auto scan = static_cast<WORD>(g_mapVirtualKeyEx(vk, MAPVK_VK_TO_VSC, layout));
+        if (scan == 0) {
+            cached.probed = true;
+            cached.valid = false;
+            continue;
+        }
         BYTE state[256]{};
         bool valid = true;
         for (const BYTE caps : {BYTE{0}, BYTE{1}}) {
@@ -73,7 +122,12 @@ NativePrefixKey SelectNativePrefix() noexcept {
                 break;
             }
         }
-        if (valid) return {vk, scan};
+        cached.probed = true;
+        cached.valid = valid;
+        cached.scan = valid ? scan : WORD{0};
+        if (valid) {
+            return {vk, scan};
+        }
     }
     return {};
 }
@@ -89,8 +143,18 @@ SynthCounterFn        g_synthCounterCallback = nullptr;
 SynthEventsDispatchedFn g_synthEventsDispatchedCallback = nullptr;
 SynthEventsRollbackFn   g_synthEventsRollbackCallback   = nullptr;
 NativePrefixLayoutFn g_nativePrefixLayout  = QueryNativePrefixLayout;
-ToUnicodeExFn        g_toUnicodeEx          = ::ToUnicodeEx;
+MapVirtualKeyExWFn   g_mapVirtualKeyEx     = ::MapVirtualKeyExW;
+ToUnicodeExFn        g_toUnicodeEx         = ::ToUnicodeEx;
 thread_local std::uint8_t g_inFlightPrefixKeys = 0;
+
+void InvalidateNativePrefixFocusCache() noexcept {
+    g_nativePrefixFocusCache = {};
+}
+
+void ResetNativePrefixCacheForTesting() noexcept {
+    InvalidateNativePrefixFocusCache();
+    g_nativePrefixCache = {};
+}
 
 SuggestionDismissalPlan PrepareSuggestionDismissal(
         SuggestionDismissalPolicy policy, std::size_t bsCount,
@@ -149,7 +213,7 @@ bool ConsumeActiveSynthEvent(DWORD vk, DWORD scan, bool isUp) noexcept {
         const DWORD expectedVk = (key.dwFlags & KEYEVENTF_UNICODE) != 0
             ? VK_PACKET : key.wVk;
         if (vk == expectedVk && isUp == ((key.dwFlags & KEYEVENTF_KEYUP) != 0) &&
-            (scan == 0 || key.wScan == 0 || scan == key.wScan)) {
+            scan == key.wScan) {
             ++batch->next;
             return true;
         }
