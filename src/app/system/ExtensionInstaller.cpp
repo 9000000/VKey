@@ -2,6 +2,7 @@
 // SPDX-License-Identifier: GPL-3.0-only
 
 #include "system/ExtensionInstaller.h"
+#include "core/ReleaseAssetName.h"
 #include "core/Version.h"
 #include "core/Debug.h"
 #include "core/security/ExtensionTrust.h"
@@ -48,13 +49,14 @@ std::wstring ExtensionInstaller::GetExtensionPath(ExtensionType type) noexcept {
 
 std::wstring ExtensionInstaller::GetExtensionDownloadUrl(ExtensionType type) {
 #ifdef VKEY_LITE_MODE
-    const std::wstring assetName = type == ExtensionType::Watchdog
-        ? L"VKeyClassicWatchdog.exe" : L"VKeyClassicBrowserHost.exe";
+    const std::wstring_view stem = type == ExtensionType::Watchdog
+        ? L"VKeyClassicWatchdog" : L"VKeyClassicBrowserHost";
 #else
-    const std::wstring assetName = GetExtensionExeName(type);
+    const std::wstring_view stem = type == ExtensionType::Watchdog
+        ? L"VKeyWatchdog" : L"VKeyBrowserHost";
 #endif
     return L"https://github.com/phatMT97/VKey/releases/download/"
-           L"v" VKEY_VERSION_WSTR L"/" + assetName;
+           L"v" VKEY_VERSION_WSTR L"/" + ArchReleaseAssetName(stem, L".exe");
 }
 
 std::wstring ExtensionInstaller::GetReleasePageUrl() {
@@ -67,7 +69,9 @@ bool ExtensionInstaller::IsInstalledAndTrusted(ExtensionType type) noexcept {
 }
 
 #ifdef _WIN32
-bool ExtensionInstaller::EnsureInstalledWithUi(ExtensionType type, HWND parentHwnd) noexcept {
+bool ExtensionInstaller::EnsureInstalledWithUi(ExtensionType type, HWND parentHwnd,
+                                               bool* declined) noexcept {
+    if (declined) *declined = false;
     const std::wstring exeName = GetExtensionExeName(type);
     const std::wstring path = GetExtensionPath(type);
 
@@ -83,12 +87,13 @@ bool ExtensionInstaller::EnsureInstalledWithUi(ExtensionType type, HWND parentHw
         (void)Security::VerifyExtensionBinary(path, TrustKind(type), &reason);
 
         const std::wstring warnMsg = L"Tệp " + exeName +
-            L" hiện có trong thư mục ứng dụng nhưng không vượt qua kiểm tra an toàn:\n" +
+            L" hiện có không khớp với phiên bản VKey này (thường gặp ngay sau khi cập nhật):\n" +
             reason + L"\n\nBạn có muốn tải lại phiên bản chính thức từ GitHub Release không?";
 
         int choice = MessageBoxW(parentHwnd, warnMsg.c_str(), L"Cảnh báo an toàn VKey",
                                  MB_YESNO | MB_ICONWARNING | MB_DEFBUTTON1);
         if (choice != IDYES) {
+            if (declined) *declined = true;
             return false;
         }
     } else {
@@ -104,6 +109,7 @@ bool ExtensionInstaller::EnsureInstalledWithUi(ExtensionType type, HWND parentHw
         int choice = MessageBoxW(parentHwnd, promptMsg.c_str(), L"Tiện ích mở rộng VKey",
                                  MB_YESNO | MB_ICONQUESTION | MB_DEFBUTTON1);
         if (choice != IDYES) {
+            if (declined) *declined = true;
             return false;
         }
     }
@@ -144,6 +150,14 @@ bool ExtensionInstaller::EnsureInstalledWithUi(ExtensionType type, HWND parentHw
              L"\n\nĐã hủy cài đặt để bảo vệ máy tính của bạn.").c_str(),
             L"Xác thực thất bại", MB_OK | MB_ICONERROR);
         return false;
+    }
+
+    // The browser can still be running the previous companion. A running image can
+    // be renamed but not replaced; CleanupOldUpdateFiles() deletes "*_old.exe".
+    if (GetFileAttributesW(path.c_str()) != INVALID_FILE_ATTRIBUTES &&
+        !DeleteFileW(path.c_str())) {
+        const std::wstring parked = path.substr(0, path.size() - 4) + L"_old.exe";
+        (void)MoveFileExW(path.c_str(), parked.c_str(), MOVEFILE_REPLACE_EXISTING);
     }
 
     // 5. Activate staging file into destination

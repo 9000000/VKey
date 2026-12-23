@@ -48,6 +48,16 @@ bool IsCompartmentSet(ITfCompartmentMgr* manager, REFGUID guid) {
         && value.vt == VT_I4 && value.lVal != 0;
 }
 
+// The DLL lives inside one host process, so the answer never changes.
+[[nodiscard]] bool HostDuplicatesRevive() noexcept {
+    static const bool isAffectedHost = [] {
+        wchar_t path[MAX_PATH] = {0};
+        const DWORD length = GetModuleFileNameW(nullptr, path, MAX_PATH);
+        return NextKey::HostDuplicatesRevivedWord(std::wstring_view(path, length));
+    }();
+    return isAffectedHost;
+}
+
 class TsfCaseMapper final : public NextKey::Macro::CaseMapper {
 public:
     void Upper(wchar_t* buffer, std::size_t count) const override {
@@ -187,8 +197,7 @@ bool EngineController::PrepareBackspaceRevive(ITfContext* pContext) {
     if (contextBlocked_) return false;
     if (engine_->Count() > 0) return false;
     // Scintilla (Notepad++) doesn't support ITfRange backward scan.
-    // Chromium/Electron (Chrome_WidgetWin) duplicates committed words on range composition (#245).
-    if (isScintillaApp_ || isChromiumApp_) return false;
+    if (isScintillaApp_ || HostDuplicatesRevive()) return false;
 
     // Step 1: READ preceding word via sync edit session.
     auto* pSession = new ReadPrecedingWordEditSession(pContext);
@@ -498,6 +507,13 @@ bool EngineController::HandleKey(ITfContext* pContext, UINT vkCode) {
         if (HasMacroUndo()) {
             return UndoMacro(pContext);
         }
+        // A revive is only ever armed with an empty engine. One whose key-down
+        // never arrived (the host ran the test phase alone) would otherwise be
+        // spent on this Backspace: it would rewrite the old committed word and
+        // drop the word being composed now.
+        if (HasPendingRevive() && engine_->Count() > 0) {
+            ClearPendingRevive();
+        }
         // Revive path: engine was pre-seeded in OnTestKeyDown via
         // PrepareBackspaceRevive (and passed the English-word gate). Wire up
         // composition covering the cached range, then apply backspace.
@@ -514,8 +530,12 @@ bool EngineController::HandleKey(ITfContext* pContext, UINT vkCode) {
                 wasFirstCharAutoCapped_ = false;
                 if (!rawMacroBuffer_.empty()) {
                     rawMacroBuffer_.pop_back();
-                    if (rawMacroBuffer_.empty()) ClearMacroTracking();
+                    if (rawMacroBuffer_.empty()) ClearMacroWordTracking();
                 }
+            }
+            if (macroUndoTail_.Active()) {
+                macroUndoTail_.RemoveWord(pendingReviveWord_.size());
+                macroUndoKeyRevived_ = true;
             }
             auto* pSession = new ReviveCompositionEditSession(
                 pContext, &compositionMgr_, engine_.get(),
@@ -583,8 +603,7 @@ bool EngineController::HandleKey(ITfContext* pContext, UINT vkCode) {
             // "test" + "er" → "testẻ" instead of "tester". The BS path keeps its
             // gate: reviving there is followed by Backspace(), which re-renders a
             // raw replay as Vietnamese ("tester" → "tết").
-            // Chromium/Electron duplicates committed words on range composition (#245).
-            if (!isChromiumApp_ && !word.empty() && wordRange) {
+            if (!HostDuplicatesRevive() && !word.empty() && wordRange) {
                 auto tempEngine = EngineFactory::Create(activeConfig_);
                 if (tempEngine && tempEngine->SeedFromText(word)) {
                     // Raw replay over glyph-seeding: SeedFromText loses which key
@@ -603,6 +622,10 @@ bool EngineController::HandleKey(ITfContext* pContext, UINT vkCode) {
                     const bool revived = pRevive->Revived();
                     pRevive->Release();
                     if (revived) {
+                        if (macroUndoTail_.Active()) {
+                            macroUndoTail_.RemoveWord(word.size());
+                            macroUndoKeyRevived_ = true;
+                        }
                         if (IsMacroTrackingEnabled()) {
                             ConsumeRevivedMacroPrefix(word);
                             std::wstring seeded = Macro::RawBufferForRevive(rawMacroBuffer_, word);
@@ -703,7 +726,9 @@ void EngineController::Commit(ITfContext* pContext) {
     engine_->Reset();
     engine_->SetPrecedingBoundary(L'\0');
     digitLedWord_ = false;
-    ClearMacroTracking();
+    ClearMacroWordTracking();
+    // The key that forced this commit still has to be settled by OnMacroUndoKey.
+    macroUndoTail_.Append(Macro::UndoTail::Unit::Word, committed.size());
 
     TSF_LOG(L"Commit called, text='%ls'", committed.c_str());
 
@@ -749,6 +774,17 @@ void EngineController::CommitWithChar(ITfContext* pContext, wchar_t appendChar) 
         committedMacroText_ += committed;
     }
     ClearMacroTrackingAfterCommit();
+
+    if (macroUndoTail_.Active()) {
+        using Unit = Macro::UndoTail::Unit;
+        const bool hasChar = appendChar != L'\0';
+        macroUndoTail_.Append(Unit::Word, committed.size() - (hasChar ? 1 : 0));
+        if (appendChar == L' ') macroUndoTail_.Append(Unit::Space);
+        else if (appendChar == L',') macroUndoTail_.Append(Unit::Comma);
+        else if (appendChar == L'.') macroUndoTail_.Append(Unit::Period);
+        else if (hasChar) ResetMacroUndo();
+        macroUndoKeyAccounted_ = hasChar;
+    }
 
     TSF_LOG(L"CommitWithChar called, text='%ls'", committed.c_str());
 
@@ -864,6 +900,11 @@ bool EngineController::HasMacroContextCandidate() const noexcept {
 
 void EngineController::ClearMacroTracking() noexcept {
     ResetMacroUndo();
+    macroUndoGuard_.Clear();
+    ClearMacroWordTracking();
+}
+
+void EngineController::ClearMacroWordTracking() noexcept {
     macroUndoSuppressed_ = false;
     rawMacroBuffer_.clear();
     committedMacroText_.clear();
@@ -872,7 +913,7 @@ void EngineController::ClearMacroTracking() noexcept {
 }
 
 void EngineController::ClearMacroTrackingAfterCommit() noexcept {
-    if (!macroCrossCommit_) ClearMacroTracking();
+    if (!macroCrossCommit_) ClearMacroWordTracking();
 }
 
 void EngineController::ConsumeRevivedMacroPrefix(std::wstring_view word) noexcept {
@@ -907,7 +948,7 @@ void EngineController::TrackMacroCharacter(wchar_t ch) {
     if (!vietnameseMode_ && macroCrossCommit_) {
         committedMacroText_ += ch;
     }
-    if (rawMacroBuffer_.size() > kMaxRawMacroBuffer) ClearMacroTracking();
+    if (rawMacroBuffer_.size() > kMaxRawMacroBuffer) ClearMacroWordTracking();
 }
 
 void EngineController::TrackMacroBackspace() noexcept {
@@ -919,11 +960,11 @@ void EngineController::TrackMacroBackspace() noexcept {
         if (!committedMacroText_.empty()) {
             committedMacroText_.pop_back();
         } else {
-            ClearMacroTracking();
+            ClearMacroWordTracking();
             return;
         }
     }
-    if (rawMacroBuffer_.empty()) ClearMacroTracking();
+    if (rawMacroBuffer_.empty()) ClearMacroWordTracking();
 }
 
 bool EngineController::ReplacePrecedingText(ITfContext* pContext,
@@ -1036,11 +1077,11 @@ EngineController::MacroResult EngineController::HandleMacroTrigger(
     ITfContext* pContext, UINT vkCode, wchar_t triggerChar) {
     if (!Macro::IsCommitTrigger(vkCode)) return MacroResult::NoMatch;
     if (macroUndoSuppressed_) {
-        ClearMacroTracking();
+        ClearMacroWordTracking();
         return MacroResult::NoMatch;
     }
     if (!IsMacroTrackingEnabled()) {
-        ClearMacroTracking();
+        ClearMacroWordTracking();
         return MacroResult::NoMatch;
     }
 
@@ -1056,7 +1097,7 @@ EngineController::MacroResult EngineController::HandleMacroTrigger(
                 return MacroResult::NoMatch;
             }
         }
-        ClearMacroTracking();
+        ClearMacroWordTracking();
         return MacroResult::NoMatch;
     }
 
@@ -1070,7 +1111,7 @@ EngineController::MacroResult EngineController::HandleMacroTrigger(
     if (haveTrackedCandidate && triggerChar > L' ') {
         rawMacroBuffer_ += triggerChar;
         if (rawMacroBuffer_.size() > kMaxRawMacroBuffer) {
-            ClearMacroTracking();
+            ClearMacroWordTracking();
             return MacroResult::NoMatch;
         }
     }
@@ -1109,7 +1150,7 @@ EngineController::MacroResult EngineController::HandleMacroTrigger(
             return MacroResult::NoMatch;
         }
 
-        ClearMacroTracking();
+        ClearMacroWordTracking();
         return MacroResult::NoMatch;
     }
 
@@ -1117,6 +1158,7 @@ EngineController::MacroResult EngineController::HandleMacroTrigger(
     const auto expected = Macro::ReplacementDocumentText(
         plan, previousComposition, macroCrossCommit_, triggerChar, committedMacroText_);
     std::wstring replacement = Macro::ExpandEscapesForClipboard(plan.expansion);
+    const std::size_t expansionLength = replacement.size();
     bool eatTrigger = plan.isPartOfMacro;
     if (!eatTrigger && (vkCode == VK_SPACE || triggerChar > L' ')) {
         replacement += (vkCode == VK_SPACE) ? L' ' : triggerChar;
@@ -1148,16 +1190,19 @@ EngineController::MacroResult EngineController::HandleMacroTrigger(
 
     engine_->Reset();
     digitLedWord_ = false;
-    ClearMacroTracking();
+    ClearMacroWordTracking();
     ResetCommitUndo();
 
-    if (activeConfig_.macroUndoOnBackspace && !plan.shortcut.empty()
+    // Evaluated for every expansion: the guard is one-shot.
+    const bool rearmBlocked = macroUndoGuard_.ConsumeBlocks(plan.shortcut);
+    if (activeConfig_.macroUndoOnBackspace && !plan.shortcut.empty() && !rearmBlocked
         && (vkCode == VK_SPACE || triggerChar > L' ')) {
         macroUndoState_.shortcut = std::move(plan.shortcut);
-        macroUndoState_.expansion = replacement;
-        macroUndoState_.expansionLength = replacement.size();
-        macroUndoState_.timestamp = GetTickCount();
-        macroUndoState_.active = true;
+        // The trigger character went into the document with `replacement`, but
+        // the undo only covers the expansion: the trigger is deleted first.
+        macroUndoState_.expansion = replacement.substr(0, expansionLength);
+        macroUndoState_.expansionLength = expansionLength;
+        macroUndoTail_.Arm(/*hasTrailingTrigger=*/replacement.size() > expansionLength);
     } else {
         ResetMacroUndo();
     }
@@ -1178,6 +1223,7 @@ bool EngineController::UndoMacro(ITfContext* pContext) {
         TSF_LOG(L"UndoMacro: ReplacePrecedingText failed");
         return false;
     }
+    macroUndoGuard_.NoteUndone(shortcut);
     rawMacroBuffer_ = shortcut;
     committedMacroText_ = shortcut;
     macroCrossCommit_ = true;
@@ -1186,10 +1232,40 @@ bool EngineController::UndoMacro(ITfContext* pContext) {
     return true;
 }
 
+bool EngineController::ConfirmMacroUndoTarget(ITfContext* pContext) {
+    const std::wstring& expansion = macroUndoState_.expansion;
+    if (expansion.empty()) {
+        ResetMacroUndo();
+        return false;
+    }
+    // Longer than one read: UndoMacro's own check under the write lock decides.
+    if (expansion.size() > static_cast<std::size_t>(ReadPrecedingCharsEditSession::MAX_CHARS)) {
+        return true;
+    }
+    const std::wstring text =
+        ReadPrecedingTextFromContext(pContext, static_cast<LONG>(expansion.size()));
+    if (text.empty()) return true;  // host exposes no readable document
+    if (text.ends_with(expansion)) return true;
+    TSF_LOG(L"ConfirmMacroUndoTarget: expansion no longer before the caret");
+    ResetMacroUndo();
+    return false;
+}
+
+void EngineController::OnMacroUndoKey(Macro::TailKeyEvent key) noexcept {
+    macroUndoGuard_.OnKey(key.kind);
+    const bool accounted = macroUndoKeyAccounted_;
+    key.revived = macroUndoKeyRevived_;
+    macroUndoKeyAccounted_ = false;
+    macroUndoKeyRevived_ = false;
+    if (accounted) return;
+    const bool wasActive = macroUndoTail_.Active();
+    macroUndoTail_.OnKey(key);
+    if (wasActive && !macroUndoTail_.Active()) ResetMacroUndo();
+}
+
 void EngineController::DetectScintillaApp() {
-    // Cache Scintilla & Chromium detection — called on context change, not per-keystroke.
+    // Cache Scintilla detection — called on context change, not per-keystroke.
     isScintillaApp_ = false;
-    isChromiumApp_ = false;
 
     HWND hwnd = GetForegroundWindow();
     if (hwnd == nullptr) return;
@@ -1200,10 +1276,6 @@ void EngineController::DetectScintillaApp() {
             isScintillaApp_ = true;
             return;
         }
-        if (wcsstr(className, L"Chrome_WidgetWin") != nullptr) {
-            isChromiumApp_ = true;
-            return;
-        }
     }
 
     HWND hwndFocus = GetFocus();
@@ -1211,10 +1283,6 @@ void EngineController::DetectScintillaApp() {
         if (GetClassNameW(hwndFocus, className, 256) > 0) {
             if (wcsstr(className, L"Scintilla") != nullptr) {
                 isScintillaApp_ = true;
-                return;
-            }
-            if (wcsstr(className, L"Chrome_WidgetWin") != nullptr) {
-                isChromiumApp_ = true;
                 return;
             }
         }
@@ -1433,8 +1501,7 @@ bool EngineController::TryAttachUserDictionary() {
         || !EngineFactory::WillUseRustEngine(activeConfig_)) {
         return false;
     }
-    const bool attached = static_cast<RustInputEngine*>(engine_.get())
-                              ->SetUserDictionary(pendingUserDictionary_);
+    const bool attached = engine_->SetUserDictionary(pendingUserDictionary_);
     if (attached) {
         activeUserDictionary_ = std::move(pendingUserDictionary_);
         if (!pendingConfig_ && !userDictionaryNeedsReload_) {
@@ -1483,6 +1550,15 @@ void EngineController::ReloadMacros(uint8_t generation) {
     spaceMacroKeys_.clear();
     macroPrefixIndex_ = MacroPrefixIndex{};
     maxMacroKeyLen_ = 0;
+
+    // The custom keymap lives only in TOML too, and applies with macros off.
+    const TypingConfig& latestConfig = pendingConfig_ ? *pendingConfig_ : activeConfig_;
+    if (latestConfig.customKeyMap != diskConfig->customKeyMap) {
+        if (!pendingConfig_) pendingConfig_ = activeConfig_;
+        pendingConfig_->customKeyMap = diskConfig->customKeyMap;
+        engineNeedsRecreate_ = true;
+    }
+
     if (!activeConfig_.macroEnabled && (!pendingConfig_ || !pendingConfig_->macroEnabled)) return;
 
     // Trigger choices live only in TOML; SharedState carries feature bits.
@@ -1576,9 +1652,8 @@ void EngineController::ApplySharedState(const SharedState& state,
     vietnameseMode_ = (state.flags & SharedFlags::VIETNAMESE_MODE) != 0;
     convertConfig_ = state.GetConvertConfig();
 
-    // Validate inputMethod (valid range: 0–2) before casting to enum
     InputMethod newMethod = InputMethod::Telex;  // safe default
-    if (state.inputMethod <= 2) {
+    if (state.inputMethod <= static_cast<uint8_t>(InputMethod::UserDefined)) {
         newMethod = static_cast<InputMethod>(state.inputMethod);
     } else {
         TSF_LOG(L"[EngineController] Invalid inputMethod %d from shared state, using Telex",
@@ -1692,8 +1767,7 @@ bool EngineController::TryPromotePendingConfig() {
             const auto& snapshot = pendingUserDictionary_ ? pendingUserDictionary_
                                                           : activeUserDictionary_;
             if (snapshot) {
-                const bool attached = static_cast<RustInputEngine*>(engine_.get())
-                                          ->SetUserDictionary(snapshot);
+                const bool attached = engine_->SetUserDictionary(snapshot);
                 if (attached && pendingUserDictionary_) {
                     activeUserDictionary_ = std::move(pendingUserDictionary_);
                 }
@@ -1832,7 +1906,6 @@ void EngineController::ResetCommitUndo() noexcept {
 
 void EngineController::OnNonRestoreKey() noexcept {
     if (commitUndoState_ != CommitUndoState::Idle) ResetCommitUndo();
-    ResetMacroUndo();
 }
 
 bool EngineController::TryRestoreLastCommitRaw(ITfContext* pContext) {

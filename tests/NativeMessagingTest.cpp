@@ -31,6 +31,30 @@ TEST(NativeMessagingTest, ParsesProtocol2HardRouteAndSessionMode) {
     EXPECT_EQ(message.mode, BrowserMode::Vietnamese);
 }
 
+TEST(NativeMessagingTest, AcceptsCocCocExecutableName) {
+    NativeMessage message;
+    std::string error;
+    ASSERT_TRUE(ParseNativeMessage(
+        R"({"protocol":2,"browser":"browser.exe","hostname":"voz.vn","route":"english","mode":"default","focused":true})",
+        message, error)) << error;
+    EXPECT_EQ(message.browserExe, "browser.exe");
+    EXPECT_EQ(message.route, BrowserRoute::ForceEnglish);
+}
+
+TEST(NativeMessagingTest, AcceptsEmptyHostnameOnlyWhenUnfocused) {
+    NativeMessage message;
+    std::string error;
+    // The extension clears the hostname whenever nothing is being routed.
+    ASSERT_TRUE(ParseNativeMessage(
+        R"({"protocol":2,"browser":"chrome.exe","hostname":"","route":"default","mode":"default","focused":false})",
+        message, error)) << error;
+    EXPECT_FALSE(message.focused);
+    EXPECT_FALSE(ParseNativeMessage(
+        R"({"protocol":2,"browser":"chrome.exe","hostname":"","route":"default","mode":"default","focused":true})",
+        message, error));
+    EXPECT_EQ(error, "hostname_empty");
+}
+
 TEST(NativeMessagingTest, RejectsUrlsUnknownFieldsAndUnsupportedBrowsers) {
     NativeMessage message;
     std::string error;
@@ -68,6 +92,8 @@ TEST(NativeMessagingTest, ReadsAndSerializesOwnedModeEvent) {
     EXPECT_EQ(event.hostname, "example.com");
     EXPECT_EQ(SerializeModeEvent(event),
         R"({"ok":true,"protocol":2,"event":"mode-changed","hostname":"example.com","mode":"english"})");
+    EXPECT_EQ(SerializeModeEvent(event, true),
+        R"({"ok":true,"protocol":2,"event":"mode-changed","hostname":"example.com","mode":"english","push":true})");
     EXPECT_FALSE(TryReadModeEvent(state, 101, 1001, 7, event));
     EXPECT_FALSE(TryReadModeEvent(state, 202, 2002, 6, event));
 }

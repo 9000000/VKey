@@ -135,6 +135,7 @@ HookEngine::KeyOutcome HookEngine::HandleCommitUndoFsm(DWORD vkCode, bool vnMode
             { PERF_SCOPE(::NextKey::Perf::Stage::Injector);
               injOk = inj->Replace(/*bs=*/1, std::wstring_view{}); }
             if (injOk) {
+                macroUndoKeyDelivered_ = true;
                 HOOK_LOG(L"  commit-undo: BS after commit via injector → Primed");
                 return KeyOutcome::Eat;
             }
@@ -246,6 +247,25 @@ HookEngine::KeyOutcome HookEngine::HandleCommitUndoFsm(DWORD vkCode, bool vnMode
                          commitState_.StackEmpty() ? L"<empty>" : commitState_.StackTop().text.c_str(),
                          static_cast<char>(vkCode));
                 if (!commitState_.StackEmpty()) {
+                    // The letter lands glued to the dropped word on screen, so
+                    // macro matching must see both as one shortcut ("bb" + "h"
+                    // = "bbh", #264) although the engine starts a fresh word.
+                    // Same reason "xin" + "ko" must not expand macro "ko".
+                    const CommitEntry& dropped = commitState_.StackTop();
+                    const std::wstring& raw =
+                        !dropped.rawInput.empty() ? dropped.rawInput : dropped.text;
+                    if (macroEnabled_.load(std::memory_order_acquire)
+                        && !dropped.text.empty() && raw.size() < kMaxRawMacroBuffer) {
+                        std::size_t width = dropped.text.size();
+                        if (currentCodeTable_.load(std::memory_order_acquire) != CodeTable::Unicode) {
+                            width = 0;
+                            for (const uint8_t w : dropped.widths) width += w;
+                        }
+                        rawMacroBuffer_ = raw;
+                        committedMacroText_ = dropped.text;
+                        committedMacroBsCount_ = width;
+                        macroCrossCommit_ = true;
+                    }
                     commitState_.PopStackTop();
                 }
                 commitState_.SetIdle();
@@ -388,6 +408,7 @@ HookEngine::KeyOutcome HookEngine::HandleCommitUndoFsm(DWORD vkCode, bool vnMode
                         { PERF_SCOPE(::NextKey::Perf::Stage::Injector);
                           injOk = inj->Replace(/*bs=*/0, std::wstring_view(&spaceChar, 1)); }
                         if (injOk) {
+                            macroUndoKeyDelivered_ = true;
                             HOOK_LOG(L"  commit-undo: space in Primed via injector → Ready");
                             return KeyOutcome::Eat;
                         }
@@ -533,6 +554,10 @@ bool HookEngine::ReplayCommittedChars(bool preferVisibleText) {
     // Restore screen state so ReplaceComposition can diff correctly
     previousComposition_ = std::move(entry.text);
     previousEncodedWidths_ = std::move(entry.widths);
+    if (macroUndoTail_.Active()) {
+        macroUndoTail_.RemoveWord(previousComposition_.size());
+        macroUndoKeyRevived_ = true;
+    }
 
     // Restore leading-trigger context for the now-current word: if the user BS'es the
     // replayed word back to empty, SetCommitUndoReady() will pick this up and re-prime

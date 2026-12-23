@@ -2,6 +2,7 @@
 // SPDX-License-Identifier: GPL-3.0-only
 
 #include "ClassicConvertToolDialog.h"
+#include "ClassicModal.h"
 #include "ClassicHotkeyCapture.h"
 #include "core/config/ConfigManager.h"
 #include "core/CrashLog.h"
@@ -46,13 +47,7 @@ bool ClassicConvertToolDialog::Show(HINSTANCE hInstance, HWND parent, bool force
     ClassicConvertToolDialog dlg;
     if (!dlg.Init(hInstance, parent, forceLightTheme)) return false;
 
-    MSG msg{};
-    while (GetMessageW(&msg, nullptr, 0, 0)) {
-        if (!IsDialogMessageW(dlg.hwnd_, &msg)) {
-            TranslateMessage(&msg);
-            DispatchMessageW(&msg);
-        }
-    }
+    RunModalLoop(dlg.hwnd_, parent);
     return dlg.modified_;
 }
 
@@ -360,7 +355,7 @@ void ClassicConvertToolDialog::DoConvert() {
         }
         CloseHandle(hFile);
 
-        if (srcTable == CodeTable::Unicode) {
+        if (CodeTableConverter::IsUnicodeText(srcTable)) {
             int wideLen = MultiByteToWideChar(CP_UTF8, 0,
                 reinterpret_cast<const char*>(buffer.data()), static_cast<int>(bytesRead), nullptr, 0);
             if (wideLen > 0) {
@@ -421,7 +416,7 @@ void ClassicConvertToolDialog::DoConvert() {
         }
         DWORD bytesWritten = 0;
         bool ok = false;
-        if (dstTable == CodeTable::Unicode) {
+        if (CodeTableConverter::IsUnicodeText(dstTable)) {
             int utf8Len = WideCharToMultiByte(CP_UTF8, 0, output.c_str(), static_cast<int>(output.size()),
                                               nullptr, 0, nullptr, nullptr);
             if (utf8Len > 0) {
@@ -658,7 +653,6 @@ LRESULT CALLBACK ClassicConvertToolDialog::WndProc(HWND hwnd, UINT msg, WPARAM w
         case WM_DESTROY:
             self->theme_.Destroy();
             self->hwnd_ = nullptr;
-            PostQuitMessage(0);
             return 0;
     }
 

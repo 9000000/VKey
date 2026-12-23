@@ -38,9 +38,12 @@ bool ReadLiteral(std::string_view text, std::size_t& pos, std::string_view liter
 }
 
 bool IsAllowedBrowser(std::string_view value) noexcept {
+    // "browser.exe" is Cốc Cốc. It reads Chrome's native-messaging registry
+    // key, so the Chrome registration already reaches it; only the foreground
+    // executable name differs.
     constexpr std::string_view browsers[] = {
         "chrome.exe", "msedge.exe", "brave.exe", "firefox.exe", "vivaldi.exe",
-        "opera.exe"
+        "opera.exe", "browser.exe"
     };
     return std::find(std::begin(browsers), std::end(browsers), value) != std::end(browsers);
 }
@@ -177,12 +180,13 @@ bool TryReadModeEvent(const BrowserContextState& state,
     return true;
 }
 
-std::string SerializeModeEvent(const NativeModeEvent& event) {
+std::string SerializeModeEvent(const NativeModeEvent& event, bool pushed) {
     const char* mode = event.mode == BrowserMode::Vietnamese
         ? "vietnamese"
         : "english";
     return "{\"ok\":true,\"protocol\":2,\"event\":\"mode-changed\",\"hostname\":\""
-        + event.hostname + "\",\"mode\":\"" + mode + "\"}";
+        + event.hostname + "\",\"mode\":\"" + mode
+        + (pushed ? "\",\"push\":true}" : "\"}");
 }
 
 } // namespace NextKey::BrowserHost

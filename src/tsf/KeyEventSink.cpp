@@ -315,12 +315,72 @@ IFACEMETHODIMP KeyEventSink::OnTestKeyDown(ITfContext* pContext, WPARAM wParam, 
 }
 
 HRESULT KeyEventSink::OnTestKeyDownImpl(ITfContext* pContext, WPARAM wParam, LPARAM lParam, BOOL* pfEaten) {
+    const bool hadBuffer = pEngineController_->HasEngineBuffer();
+    macroUndoSettledVk_ = 0;
+    const HRESULT hr = OnTestKeyDownCore(pContext, wParam, lParam, pfEaten);
+    SettleMacroUndoKey(static_cast<UINT>(wParam), lParam, *pfEaten != FALSE, hadBuffer,
+                       /*testPhase=*/true);
+    return hr;
+}
+
+HRESULT KeyEventSink::OnKeyDownImpl(ITfContext* pContext, WPARAM wParam, LPARAM lParam, BOOL* pfEaten) {
+    const bool hadBuffer = pEngineController_->HasEngineBuffer();
+    const HRESULT hr = OnKeyDownCore(pContext, wParam, lParam, pfEaten);
+    SettleMacroUndoKey(static_cast<UINT>(wParam), lParam, *pfEaten != FALSE, hadBuffer,
+                       /*testPhase=*/false);
+    return hr;
+}
+
+// A key is settled against the macro-undo tail exactly once, whichever phase
+// has the last word on it: classic hosts never call OnKeyDown for a key the
+// test phase left uneaten, Chromium hosts never call the test phase at all,
+// and a few call both regardless.
+void KeyEventSink::SettleMacroUndoKey(UINT vk, LPARAM lParam, bool eaten, bool hadBuffer,
+                                      bool testPhase) noexcept {
+    if (testPhase) {
+        if (eaten) return;  // OnKeyDown decides what the key really did
+        macroUndoSettledVk_ = vk;
+    } else if (macroUndoSettledVk_ == vk) {
+        macroUndoSettledVk_ = 0;
+        return;
+    }
+    if (!pEngineController_->MacroUndoWantsKeys()) return;
+
+    using Kind = Macro::TailKeyEvent::Kind;
+    const bool shift = (GetKeyState(VK_SHIFT) & 0x8000) != 0;
+    Kind kind = Kind::Other;
+    if (IsBareModifierKey(vk) || vk == VK_CONTROL || vk == VK_LCONTROL || vk == VK_RCONTROL
+        || vk == VK_MENU || vk == VK_LMENU || vk == VK_RMENU || vk == VK_LWIN || vk == VK_RWIN
+        || vk == VK_NUMLOCK || vk == VK_SCROLL) {
+        kind = Kind::Neutral;
+    } else if (vk == VK_BACK) {
+        kind = Kind::Backspace;
+    } else if (vk >= 0x41 && vk <= 0x5A) {
+        kind = Kind::Letter;
+    } else if (vk == VK_SPACE) {
+        kind = Kind::Space;
+    } else if (vk == VK_OEM_COMMA && !shift) {
+        kind = Kind::Comma;
+    } else if (vk == VK_OEM_PERIOD && !shift) {
+        kind = Kind::Period;
+    }
+    pEngineController_->OnMacroUndoKey(Macro::TailKeyEvent{
+        .kind = kind,
+        .chord = (GetKeyState(VK_CONTROL) & 0x8000) != 0 || (GetKeyState(VK_MENU) & 0x8000) != 0
+                 || (GetKeyState(VK_LWIN) & 0x8000) != 0 || (GetKeyState(VK_RWIN) & 0x8000) != 0,
+        .autorepeat = vk == VK_BACK && (lParam & 0x40000000) != 0,
+        .delivered = !eaten,
+        .composing = eaten && pEngineController_->HasEngineBuffer(),
+        .composedBefore = hadBuffer,
+    });
+}
+
+HRESULT KeyEventSink::OnTestKeyDownCore(ITfContext* pContext, WPARAM wParam, LPARAM lParam, BOOL* pfEaten) {
     if (pEngineController_->CheckConfigEvent()) {
         RefreshQuickConvertPreservedKey();
     }
     const bool routeToTsf = pEngineController_->RefreshKeyRouting();
     const UINT vk = static_cast<UINT>(wParam);
-    if (vk != VK_BACK) pEngineController_->ResetMacroUndo();
 
     // Drop any translated char cached by a previous OnTestKeyDown whose
     // OnKeyDown pair never fired (rare TSF anomaly).
@@ -363,9 +423,16 @@ HRESULT KeyEventSink::OnTestKeyDownImpl(ITfContext* pContext, WPARAM wParam, LPA
         return S_OK;
     }
 
-    // Intercept VK_BACK for autocomplete suggestion dismissal
+    // Backspace over a non-empty selection belongs to the host: where an inline
+    // autocomplete suggestion is a real selection after the typed text, the
+    // host drops only the suggestion and "face" stays "face" (#196).
+    // This cannot fire in a Chromium address bar: while a composition is live
+    // the omnibox draws the suggestion in a separate view
+    // (OmniboxViewViews::OnInlineAutocompleteTextMaybeChanged ->
+    // SetImeInlineAutocompletion), so the document has no selection and
+    // Backspace edits the composition ("face" -> "fac"). Measured on Chrome,
+    // discussion #277; do not try to fix that from the TSF side.
     if (wParam == VK_BACK && pEngineController_->HasEngineBuffer() &&
-        pEngineController_->IsSuggestKeepCharsEnabled() &&
         pEngineController_->HasNonEmptySelection(pContext)) {
         TSF_LOG(L"OnTestKeyDown: backspace autocomplete suggestion detected -> commit and pass through");
         pEngineController_->Commit(pContext);
@@ -529,20 +596,10 @@ HRESULT KeyEventSink::OnTestKeyDownImpl(ITfContext* pContext, WPARAM wParam, LPA
     }
 
     if (wParam == VK_BACK) {
-        bool suggestKeep = pEngineController_->IsSuggestKeepCharsEnabled();
-        bool notEmpty = false;
-        if (pContext != nullptr && suggestKeep) {
-            auto* pSession = new SelectionCheckEditSession(pContext, &notEmpty);
-            HRESULT hrSession = S_OK;
-            HRESULT hr = pContext->RequestEditSession(
-                pTextService_->GetClientId(), pSession, TF_ES_SYNC | TF_ES_READ, &hrSession);
-            pSession->Release();
-            if (SUCCEEDED(hr) && SUCCEEDED(hrSession) && notEmpty) {
-                wantKey = false;
-            }
-        }
-        TSF_LOG(L"OnTestKeyDown: VK_BACK wantKey=%d suggestKeep=%d notEmptySelection=%d",
-                wantKey, suggestKeep, notEmpty);
+        const bool notEmpty = wantKey && pEngineController_->HasNonEmptySelection(pContext);
+        if (notEmpty) wantKey = false;
+        TSF_LOG(L"OnTestKeyDown: VK_BACK wantKey=%d notEmptySelection=%d",
+                wantKey, notEmpty);
     }
 
     // Commit-undo BS detection (design 2026-05-17): Ready → Primed.
@@ -554,10 +611,19 @@ HRESULT KeyEventSink::OnTestKeyDownImpl(ITfContext* pContext, WPARAM wParam, LPA
     // Must run BEFORE BackspaceRevive so revive doesn't compete with undo.
     if (wParam == VK_BACK && !pEngineController_->HasEngineBuffer()) {
         if (pEngineController_->HasMacroUndo()) {
-            *pfEaten = TRUE;
-            lastTestedVk_ = static_cast<UINT>(wParam);
-            lastWantKeyResult_ = true;
-            return S_OK;
+            // A held Backspace is a bulk delete, never an undo. Dropping the
+            // undo here also keeps WantKey below from claiming the key for it.
+            if ((lParam & 0x40000000) != 0) {
+                pEngineController_->ResetMacroUndo();
+            } else if (pEngineController_->ConfirmMacroUndoTarget(pContext)) {
+                *pfEaten = TRUE;
+                lastTestedVk_ = static_cast<UINT>(wParam);
+                lastWantKeyResult_ = true;
+                return S_OK;
+            }
+            // WantKey claimed the key for the undo that was just dropped. With
+            // nothing left to undo, eating it would swallow the Backspace.
+            wantKey = false;
         }
         if (pEngineController_->IsCommitUndoReady()
             && pEngineController_->WithinUndoWindow()) {
@@ -686,17 +752,12 @@ IFACEMETHODIMP KeyEventSink::OnKeyDown(ITfContext* pContext, WPARAM wParam, LPAR
     }
 }
 
-HRESULT KeyEventSink::OnKeyDownImpl(ITfContext* pContext, WPARAM wParam, LPARAM lParam, BOOL* pfEaten) {
+HRESULT KeyEventSink::OnKeyDownCore(ITfContext* pContext, WPARAM wParam, LPARAM lParam, BOOL* pfEaten) {
     if (pEngineController_->CheckConfigEvent()) {
         RefreshQuickConvertPreservedKey();
     }
     const bool routeToTsf = pEngineController_->RefreshKeyRouting();
     const UINT vk = static_cast<UINT>(wParam);
-    // OnTestKeyDown may have just expanded this same trigger. Preserve that
-    // snapshot until its cached result is returned below.
-    if (vk != VK_BACK && vk != lastMacroHandledVk_) {
-        pEngineController_->ResetMacroUndo();
-    }
 
     if (vk != pendingClaimedSpaceVk_) {
         pendingClaimedSpaceVk_ = 0;
@@ -774,6 +835,9 @@ HRESULT KeyEventSink::OnKeyDownImpl(ITfContext* pContext, WPARAM wParam, LPARAM 
         return S_OK;
     }
 
+    if (vk == VK_BACK && (lParam & 0x40000000) != 0 && pEngineController_->HasMacroUndo()) {
+        pEngineController_->ResetMacroUndo();
+    }
     if (vk == VK_BACK && pEngineController_->HasMacroUndo()) {
         lastTestedVk_ = 0;
         lastTranslatedChar_ = 0;
@@ -832,9 +896,8 @@ HRESULT KeyEventSink::OnKeyDownImpl(ITfContext* pContext, WPARAM wParam, LPARAM 
         pEngineController_->ClearMacroTracking();
     }
 
-    // Intercept VK_BACK for autocomplete suggestion dismissal (Chromium fallback)
+    // Same rule as OnTestKeyDown; Chromium hosts skip the test phase.
     if (vk == VK_BACK && pEngineController_->HasEngineBuffer() &&
-        pEngineController_->IsSuggestKeepCharsEnabled() &&
         pEngineController_->HasNonEmptySelection(pContext)) {
         TSF_LOG(L"OnKeyDown: backspace autocomplete suggestion detected -> commit and pass through");
         pEngineController_->Commit(pContext);
@@ -926,16 +989,8 @@ HRESULT KeyEventSink::OnKeyDownImpl(ITfContext* pContext, WPARAM wParam, LPARAM 
         wantKey = lastWantKeyResult_;
     } else {
         wantKey = pEngineController_->WantKey(vk, true);
-        if (pContext != nullptr && wantKey && vk == VK_BACK && pEngineController_->IsSuggestKeepCharsEnabled()) {
-            bool notEmpty = false;
-            auto* pSession = new SelectionCheckEditSession(pContext, &notEmpty);
-            HRESULT hrSession = S_OK;
-            HRESULT hr = pContext->RequestEditSession(
-                pTextService_->GetClientId(), pSession, TF_ES_SYNC | TF_ES_READ, &hrSession);
-            pSession->Release();
-            if (SUCCEEDED(hr) && SUCCEEDED(hrSession) && notEmpty) {
-                wantKey = false;
-            }
+        if (wantKey && vk == VK_BACK && pEngineController_->HasNonEmptySelection(pContext)) {
+            wantKey = false;
         }
     }
     if (vk == VK_BACK) {
@@ -1061,6 +1116,7 @@ void KeyEventSink::ClearInactiveKeyState() noexcept {
     lastMacroHandledVk_ = 0;
     lastMacroTestedNoMatchVk_ = 0;
     lastMacroHandledEat_ = false;
+    macroUndoSettledVk_ = 0;
     pEngineController_->ClearMacroTracking();
 }
 

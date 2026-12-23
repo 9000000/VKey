@@ -299,8 +299,6 @@ bool WriteToml(const std::string& utf8Path, const toml::table& tbl) {
 }
 
 // Security limits — shared across all Load* functions
-constexpr size_t    kMaxMacroKeyLen         = 32;
-constexpr size_t    kMaxMacroValueLen       = 20480;
 constexpr size_t    kMaxPerAppEntries       = 256;
 constexpr size_t    kMaxAppListEntries      = 1000;
 
@@ -552,8 +550,11 @@ std::wstring ConfigManager::GetAppDataDirectory() {
 
 bool ConfigManager::DirectoryWritable(const std::wstring& path) {
 #ifdef _WIN32
-    // Try to create a temp file
-    std::wstring testFile = path + L"\\__vkey_test_write__.tmp";
+    // The name is unique per caller. With a shared one, two processes probing at
+    // once made the loser look read-only and use the config in %APPDATA% instead.
+    std::wstring testFile = path + L"\\__vkey_test_write__" +
+        std::to_wstring(GetCurrentProcessId()) + L"_" +
+        std::to_wstring(GetCurrentThreadId()) + L".tmp";
     HANDLE hFile = CreateFileW(
         testFile.c_str(),
         GENERIC_WRITE,
@@ -1326,6 +1327,7 @@ std::optional<ConvertConfig> ConfigManager::LoadConvertConfig(const std::wstring
             config.autoPaste = (*convert)["auto_paste"].value_or(false);
             config.sequential = (*convert)["sequential"].value_or(false);
             config.enableLog = (*convert)["enable_log"].value_or(false);
+            config.pinned = (*convert)["pinned"].value_or(false);
             config.sourceEncoding = static_cast<uint8_t>(
                 (*convert)["source_encoding"].value_or(0));
             config.destEncoding = static_cast<uint8_t>(
@@ -1375,6 +1377,7 @@ bool ConfigManager::SaveConvertConfig(const std::wstring& path, const ConvertCon
         convert.insert_or_assign("auto_paste", config.autoPaste);
         convert.insert_or_assign("sequential", config.sequential);
         convert.insert_or_assign("enable_log", config.enableLog);
+        convert.insert_or_assign("pinned", config.pinned);
         convert.insert_or_assign("source_encoding", static_cast<int64_t>(config.sourceEncoding));
         convert.insert_or_assign("dest_encoding", static_cast<int64_t>(config.destEncoding));
 
@@ -1419,12 +1422,14 @@ std::unordered_map<std::wstring, std::wstring> ConfigManager::LoadMacros(const s
                 auto str = val.value<std::string>();
                 if (!str) continue;
 
-                if (key.str().size() > kMaxMacroKeyLen || str->size() > kMaxMacroValueLen) {
+                std::wstring wideKey = Utf8ToWide(std::string(key.str()));
+                std::wstring wideValue = Utf8ToWide(*str);
+                if (!IsMacroWithinLimits(wideKey, wideValue)) {
                     NEXTKEY_LOG(L"[ConfigManager] Macro entry too long, skipping (key=%zu, value=%zu)",
-                                key.str().size(), str->size());
+                                wideKey.size(), wideValue.size());
                     continue;
                 }
-                data[Utf8ToWide(std::string(key.str()))] = Utf8ToWide(*str);
+                data[std::move(wideKey)] = std::move(wideValue);
             }
         }
     } catch (...) {}

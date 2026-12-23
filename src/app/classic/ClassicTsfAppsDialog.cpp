@@ -2,9 +2,11 @@
 // SPDX-License-Identifier: GPL-3.0-only
 
 #include "ClassicTsfAppsDialog.h"
+#include "ClassicModal.h"
 #include "core/config/ConfigManager.h"
 #include "core/CrashLog.h"
 #include "app/helpers/AppHelpers.h"
+#include "app/helpers/ImportModePrompt.h"
 #include "core/PathUtil.h"
 
 #include <windowsx.h>
@@ -34,14 +36,7 @@ bool ClassicTsfAppsDialog::Show(HINSTANCE hInstance, HWND parent, bool forceLigh
     ClassicTsfAppsDialog dlg;
     if (!dlg.Init(hInstance, parent, forceLightTheme)) return false;
 
-    // Modal message loop
-    MSG msg{};
-    while (GetMessageW(&msg, nullptr, 0, 0)) {
-        if (!IsDialogMessageW(dlg.hwnd_, &msg)) {
-            TranslateMessage(&msg);
-            DispatchMessageW(&msg);
-        }
-    }
+    RunModalLoop(dlg.hwnd_, parent);
     return dlg.modified_;
 }
 
@@ -218,12 +213,8 @@ void ClassicTsfAppsDialog::ImportFromFile() {
         L"Nhập danh sách ứng dụng");
     if (path.empty()) return;
 
-    // Ask replace or append
-    int choice = MessageBoxW(hwnd_,
-        L"Thay thế danh sách hiện tại hay thêm vào?",
-        L"Nhập file",
-        MB_YESNOCANCEL | MB_ICONQUESTION);
-    if (choice == IDCANCEL) return;
+    const ImportMode mode = AskImportMode(hwnd_);
+    if (mode == ImportMode::Cancel) return;
 
     std::ifstream file(path);
     if (!file.is_open()) {
@@ -231,7 +222,7 @@ void ClassicTsfAppsDialog::ImportFromFile() {
         return;
     }
 
-    if (choice == IDYES) appList_.clear(); // Replace
+    if (mode == ImportMode::Replace) appList_.clear();
 
     ParseConfigLines(file, [&](const std::string& line) {
         std::wstring lower = ToLowerAscii(Utf8ToWide(line));
@@ -375,7 +366,6 @@ LRESULT CALLBACK ClassicTsfAppsDialog::WndProc(HWND hwnd, UINT msg, WPARAM wPara
         case WM_DESTROY:
             self->theme_.Destroy();
             self->hwnd_ = nullptr;
-            PostQuitMessage(0);
             return 0;
     }
 

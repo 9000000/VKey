@@ -247,6 +247,25 @@ def build_markdown_table(results: List[ScanResult], tag: str) -> str:
     return "\n".join(lines)
 
 
+# Matches the placeholder in RELEASE_NOTES.md ("## 🛡️ VirusTotal") and the
+# heading this script writes ("### Kết quả VirusTotal (tag)"), at either level.
+# A heading that merely mentions VirusTotal is someone's own section and must
+# not match. The section runs to the next heading, a "---" rule, or the end.
+VT_SECTION_PATTERN = re.compile(
+    r"^(#{2,3}) (?:[^\w\n]+ )?(?:Kết quả )?VirusTotal(?: \([^\n]*\))?[ \t]*\n"
+    r"[\s\S]*?(?=\n#{1,6} |\n---|\Z)",
+    re.MULTILINE,
+)
+
+
+def replace_vt_section(body: str, vt_markdown_block: str) -> str:
+    """Swap the notes' VirusTotal section for the scan table, keeping its heading level."""
+    def swap(match: "re.Match[str]") -> str:
+        return re.sub(r"\A#+", match.group(1), vt_markdown_block, count=1) + "\n"
+
+    return VT_SECTION_PATTERN.sub(swap, body)
+
+
 def update_github_release_notes(tag: str, repo: Optional[str], vt_markdown_block: str) -> bool:
     """Fetch release notes via gh CLI, replace/append VirusTotal section, and update release."""
     gh_cmd = ["gh", "release", "view", tag, "--json", "body", "--jq", ".body"]
@@ -264,16 +283,9 @@ def update_github_release_notes(tag: str, repo: Optional[str], vt_markdown_block
         print(f"Error fetching release notes: {e.stderr}", file=sys.stderr)
         return False
 
-    # Regex to find existing VirusTotal section
-    # Matches from "### [Kết quả ]VirusTotal..." up to next "### ", "---", or end of string
-    vt_pattern = re.compile(
-        r"(### (?:Kết quả )?VirusTotal[^\n]*\n)([\s\S]*?)(?=(\n### |\n---|(?:\Z)))",
-        re.MULTILINE,
-    )
-
-    if vt_pattern.search(current_body):
+    if VT_SECTION_PATTERN.search(current_body):
         print("  -> Existing VirusTotal section found in release notes. Replacing...")
-        updated_body = vt_pattern.sub(lambda _m: vt_markdown_block + "\n", current_body)
+        updated_body = replace_vt_section(current_body, vt_markdown_block)
     else:
         print("  -> VirusTotal section not found in release notes. Appending before trailer...")
         trailer_match = re.search(r"(\n---\s*\n\s*\[Xem các thay đổi)", current_body)
@@ -311,13 +323,14 @@ def resolve_files_to_scan(
 ) -> List[Tuple[str, str]]:
     """
     Resolve file paths and display names.
-    Automatically extracts VKey.exe / VKeyClassic.exe from zip archives if missing.
+    Automatically extracts VKey.exe / VKeyClassic.exe from the x64 and ARM64 archives.
     Order matches canonical VKey release notes:
       1. VKey-x64.zip
       2. VKey.exe
       3. VKeyClassic-x64.zip
       4. VKeyClassic.exe
       5. vkey_engine.dll
+      6. The same five for ARM64
     Legacy un-suffixed VKey.zip / VKeyClassic.zip are still accepted for
     rescanning releases older than v4.3.2.
     """
@@ -335,28 +348,26 @@ def resolve_files_to_scan(
         for entry in os.listdir(dir_path):
             add_candidate(os.path.join(dir_path, entry))
 
-    # Auto-extract executables from archives if needed
-    sciter_zip = candidates.get("VKey-x64.zip") or candidates.get("VKey.zip")
-    if "VKey.exe" not in candidates and sciter_zip:
+    # Auto-extract executables from archives if needed. Both architectures use
+    # the same file name inside the archive, so each gets its own folder and label.
+    executables = [
+        ("VKey.exe", "VKey.exe", ("VKey-x64.zip", "VKey.zip")),
+        ("VKeyClassic.exe", "VKeyClassic.exe", ("VKeyClassic-x64.zip", "VKeyClassic.zip")),
+        ("VKey.exe (ARM64)", "VKey.exe", ("VKey-arm64.zip",)),
+        ("VKeyClassic.exe (ARM64)", "VKeyClassic.exe", ("VKeyClassic-arm64.zip",)),
+    ]
+    for label, member, archives in executables:
+        archive = next((candidates[name] for name in archives if name in candidates), None)
+        if label in candidates or not archive:
+            continue
         try:
-            with zipfile.ZipFile(sciter_zip, "r") as z:
-                if "VKey.exe" in z.namelist():
-                    extracted_path = z.extract("VKey.exe", temp_dir)
-                    candidates["VKey.exe"] = extracted_path
-                    print(f"[*] Auto-extracted VKey.exe from {sciter_zip}")
+            with zipfile.ZipFile(archive, "r") as z:
+                if member in z.namelist():
+                    folder = os.path.join(temp_dir, os.path.basename(archive))
+                    candidates[label] = z.extract(member, folder)
+                    print(f"[*] Auto-extracted {label} from {archive}")
         except Exception as e:
-            print(f"Warning: Failed to extract VKey.exe: {e}")
-
-    classic_zip = candidates.get("VKeyClassic-x64.zip") or candidates.get("VKeyClassic.zip")
-    if "VKeyClassic.exe" not in candidates and classic_zip:
-        try:
-            with zipfile.ZipFile(classic_zip, "r") as z:
-                if "VKeyClassic.exe" in z.namelist():
-                    extracted_path = z.extract("VKeyClassic.exe", temp_dir)
-                    candidates["VKeyClassic.exe"] = extracted_path
-                    print(f"[*] Auto-extracted VKeyClassic.exe from {classic_zip}")
-        except Exception as e:
-            print(f"Warning: Failed to extract VKeyClassic.exe: {e}")
+            print(f"Warning: Failed to extract {label}: {e}")
 
     # Canonical order
     canonical_order = [
@@ -367,6 +378,11 @@ def resolve_files_to_scan(
         "VKeyClassic.zip",
         "VKeyClassic.exe",
         "vkey_engine.dll",
+        "VKey-arm64.zip",
+        "VKey.exe (ARM64)",
+        "VKeyClassic-arm64.zip",
+        "VKeyClassic.exe (ARM64)",
+        "vkey_engine-arm64.dll",
     ]
 
     result: List[Tuple[str, str]] = []

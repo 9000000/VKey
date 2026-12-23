@@ -2,9 +2,11 @@
 // SPDX-License-Identifier: GPL-3.0-only
 
 #include "ClassicSpellExclusionsDialog.h"
+#include "ClassicModal.h"
 #include "core/config/ConfigManager.h"
 #include "core/CrashLog.h"
 #include "app/helpers/AppHelpers.h"
+#include "app/helpers/ImportModePrompt.h"
 
 #include <windowsx.h>
 #include <algorithm>
@@ -30,14 +32,7 @@ bool ClassicSpellExclusionsDialog::Show(HINSTANCE hInstance, HWND parent, bool f
     ClassicSpellExclusionsDialog dlg;
     if (!dlg.Init(hInstance, parent, forceLightTheme)) return false;
 
-    // Modal message loop
-    MSG msg{};
-    while (GetMessageW(&msg, nullptr, 0, 0)) {
-        if (!IsDialogMessageW(dlg.hwnd_, &msg)) {
-            TranslateMessage(&msg);
-            DispatchMessageW(&msg);
-        }
-    }
+    RunModalLoop(dlg.hwnd_, parent);
     return dlg.modified_;
 }
 
@@ -207,12 +202,8 @@ void ClassicSpellExclusionsDialog::ImportFromFile() {
     std::wstring path = OpenFileDialog(hwnd_, L"Text Files (*.txt)\0*.txt\0All Files\0*.*\0", L"Nhập danh sách loại trừ");
     if (path.empty()) return;
 
-    // Ask replace or append
-    int choice = MessageBoxW(hwnd_,
-        L"Thay thế danh sách hiện tại hay thêm vào?",
-        L"Nhập file",
-        MB_YESNOCANCEL | MB_ICONQUESTION);
-    if (choice == IDCANCEL) return;
+    const ImportMode mode = AskImportMode(hwnd_);
+    if (mode == ImportMode::Cancel) return;
 
     std::ifstream file(path);
     if (!file.is_open()) {
@@ -220,7 +211,7 @@ void ClassicSpellExclusionsDialog::ImportFromFile() {
         return;
     }
 
-    if (choice == IDYES) entries_.clear();  // Replace
+    if (mode == ImportMode::Replace) entries_.clear();
 
     int added = 0;
     ParseConfigLines(file, [&](const std::string& line) {
@@ -247,7 +238,7 @@ void ClassicSpellExclusionsDialog::ImportFromFile() {
 
     std::sort(entries_.begin(), entries_.end());
     PopulateList();
-    if (added > 0 || choice == IDYES) SaveData();
+    if (added > 0 || mode == ImportMode::Replace) SaveData();
 
     MessageBoxW(hwnd_,
         (L"Đã nhập " + std::to_wstring(added) + L" từ mới.").c_str(),
@@ -385,7 +376,6 @@ LRESULT CALLBACK ClassicSpellExclusionsDialog::WndProc(HWND hwnd, UINT msg, WPAR
         case WM_DESTROY:
             self->theme_.Destroy();
             self->hwnd_ = nullptr;
-            PostQuitMessage(0);
             return 0;
     }
 

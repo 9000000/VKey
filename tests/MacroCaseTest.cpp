@@ -1,6 +1,7 @@
 // VKey - Macro expansion decision unit tests
 // SPDX-License-Identifier: GPL-3.0-only
 
+#include <limits>
 #include <gtest/gtest.h>
 
 #include "core/MacroCase.h"
@@ -1214,6 +1215,40 @@ TEST(MacroCrossCommitDisplayTest, UndoMacroOrphanTailDoesNotExpandInsideSplitWor
     EXPECT_FALSE(f.Run().matched);
 }
 
+// #264: a committed word whose trigger was backspaced away, then typed on
+// ("bb" + Space + Backspace + "h"). The hook seeds the dropped word as the
+// committed prefix; the engine composes only the new letters.
+TEST(MacroCrossCommitDisplayTest, LetterGluedToCommittedWordCompletesShortcut) {
+    PlanFixture f;
+    f.table[L"bbh"] = L"bún bò Huế";
+    f.raw = L"bbh";
+    f.prevComp = L"h";
+    f.crossCommit = true;
+    f.committedMacroText = L"bb";
+    f.committedMacroBsCount = 2;
+    f.trigger = L' ';
+
+    const auto plan = f.Run();
+    ASSERT_TRUE(plan.matched);
+    EXPECT_EQ(plan.shortcut, L"bbh");
+    EXPECT_EQ(plan.bsCount, 3u);
+    EXPECT_EQ(ReplacementDocumentText(plan, f.prevComp, true, f.trigger, f.committedMacroText), L"bbh");
+}
+
+TEST(MacroCrossCommitDisplayTest, ShortcutGluedToCommittedWordDoesNotExpand) {
+    // Screen reads "xinko": macro "ko" must not fire on the tail.
+    PlanFixture f;
+    f.table[L"ko"] = L"không";
+    f.raw = L"xinko";
+    f.prevComp = L"ko";
+    f.crossCommit = true;
+    f.committedMacroText = L"xin";
+    f.committedMacroBsCount = 3;
+    f.trigger = L' ';
+
+    EXPECT_FALSE(f.Run().matched);
+}
+
 TEST(MacroCrossCommitDisplayTest, CompositionAfterSeparatorMatchesOnItsOwn) {
     struct Case {
         const wchar_t* committed;
@@ -1320,6 +1355,35 @@ TEST(MacroCrossCommitDisplayTest, CrossCommitDisplayWithPendingPunctuationTrigge
     EXPECT_EQ(plan.shortcut, L"kê.");
     EXPECT_EQ(plan.bsCount, 2u);
     EXPECT_EQ(ReplacementDocumentText(plan, f.prevComp, true, f.trigger, f.committedMacroText), L"kê");
+}
+
+// ── ReplaceBatchLength: splitting a macro line by a channel's budget ────────
+TEST(ReplaceBatchLengthTest, WholeTextWhenItFits) {
+    EXPECT_EQ(ReplaceBatchLength(2, std::wstring(116, L'a'), 118), 116u);
+    EXPECT_EQ(ReplaceBatchLength(0, L"", 118), 0u);
+}
+
+TEST(ReplaceBatchLengthTest, FirstBatchLeavesRoomForTheBackspaces) {
+    EXPECT_EQ(ReplaceBatchLength(2, std::wstring(150, L'a'), 118), 116u);
+    EXPECT_EQ(ReplaceBatchLength(0, std::wstring(150, L'a'), 118), 118u);
+}
+
+TEST(ReplaceBatchLengthTest, BackspacesAloneWhenTheyFillTheBudget) {
+    EXPECT_EQ(ReplaceBatchLength(118, std::wstring(150, L'a'), 118), 0u);
+    EXPECT_EQ(ReplaceBatchLength(500, std::wstring(150, L'a'), 118), 0u);
+}
+
+TEST(ReplaceBatchLengthTest, DoesNotSplitASurrogatePair) {
+    std::wstring text(117, L'a');
+    text += L"\xD83D\xDE00";  // U+1F600 straddles the 118 boundary
+    text += std::wstring(10, L'b');
+    EXPECT_EQ(ReplaceBatchLength(0, text, 118), 117u);
+    EXPECT_EQ(ReplaceBatchLength(0, std::wstring_view(text).substr(117), 118), 12u);
+}
+
+TEST(ReplaceBatchLengthTest, UnlimitedChannelTakesEverything) {
+    const std::size_t unlimited = (std::numeric_limits<std::size_t>::max)();
+    EXPECT_EQ(ReplaceBatchLength(3, std::wstring(5000, L'a'), unlimited), 5000u);
 }
 
 }  // namespace

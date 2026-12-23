@@ -15,7 +15,7 @@
    - [🌏 5. Tự tắt khi bàn phím CJK](#cjk-layout)
    - [🔠 6. Viết hoa chữ cái đầu câu](#auto-capitalize)
    - [✍️ 7. Gõ tự do](#free-typing)
-   - [⬅️ 8. BS giữ chữ khi có gợi ý](#backspace-suggest)
+   - [⬅️ 8. Không chèn ký tự mồi (ô Email, OTP)](#backspace-suggest)
    - [📝 9. Kiểm tra chính tả](#spellcheck)
    - [⚡ 10. Quản lý phím tắt](#hotkey-mgmt)
    - [🔗 11. Sử dụng TSF](#tsf-mode)
@@ -73,7 +73,7 @@ Bạn xem lại và xoá bất cứ lúc nào trong bảng Cấu hình từng �
 ### 🌏 Q. Tôi dùng nhiều layout bàn phím khác nhau, VKey có thể tự động chuyển sang E mode khi tôi đổi sang bàn phím ngôn ngữ khác không?
 **A.** Có! Khi bạn bật tùy chọn **Tự tắt khi bàn phím CJK**, VKey sẽ tự động phát hiện khi bạn chuyển đổi sang các layout bàn phím Trung - Nhật - Hàn để tắt gõ tiếng Việt. Khi bạn đổi về layout US, VKey sẽ tự động kích hoạt lại chế độ tiếng Việt. 👉 Chi tiết xem tại phần [🌏 Tự tắt khi bàn phím CJK](#cjk-layout).
 
-### 🎨 Q. Tôi muốn tùy chỉnh màu sắc icon ở khay hệ thống (traybar) thì có được không?
+### 🎨 Q. Tôi muốn tùy chỉnh màu sắc icon ở khay hệ thống thì có được không?
 **A.** Hoàn toàn được. VKey cho phép bạn chọn các chế độ màu sắc icon: **Nhiều màu (Mặc định)**, **Trắng**, hoặc **Đen** và các tùy biến khác để hiển thị đẹp mắt, hài hòa nhất với theme hệ điều hành của bạn. Từ v4.4.0, bản Sciter còn cho đổi cả màu của bảng điều khiển — xem [🎨 16. Icon & màu giao diện](#ui-colors).
 
 ### 🖥️ Q. Tôi dùng màn hình rời làm màn hình chính, làm sao biết được VKey đang ở chế độ gõ nào?
@@ -133,34 +133,42 @@ VKey cung cấp nhiều phương thức gõ linh hoạt để đáp ứng mọi 
 ### <span id="free-typing">✍️ 7. Gõ tự do</span>
 - Vô hiệu hóa toàn bộ cơ chế kiểm tra chính tả tiếng Việt và tiếng Anh. Giúp bạn thoải mái gõ code, viết tắt, hoặc nhập các ký tự đặc biệt mà không lo bị tự động sửa hay khôi phục từ 🆓.
 
-### <span id="backspace-suggest">⬅️ 8. Phím Backspace (BS) giữ chữ khi có gợi ý</span>
-- *Mặc định: Tắt.*
-- Khi bạn nhập liệu trên thanh tìm kiếm trình duyệt 🔍 hoặc ô nhập liệu có gợi ý tự động: thông thường phím `Backspace` sẽ xóa ký tự cuối cùng và làm mất ô gợi ý.
-- Nếu bật tính năng này, nhấn `Backspace` sẽ chỉ ẩn/tắt hộp gợi ý đi mà vẫn giữ nguyên chữ bạn đã gõ. *📌 Lưu ý:* Tính năng này đôi khi có thể gây lỗi hiển thị ký tự gõ tiếp theo trên một số trình duyệt.
+### <span id="backspace-suggest">⬅️ 8. Không chèn ký tự mồi (ô Email, OTP)</span>
+- *Mặc định: Tắt.* Chỉ áp dụng cho chế độ Hook. Tên cũ của tùy chọn là **BS giữ chữ khi có gợi ý**.
+- Khi sửa chữ trong trình duyệt (đặt dấu, tự khôi phục phím), VKey chèn một ký tự mồi (U+202F) rồi xoá ngay để đóng gợi ý tự điền 🔍 trước khi sửa. Một số ô nhập từ chối ký tự này nên bị mất chữ.
+- **Bật khi:** bị mất ký tự lúc đặt dấu trong ô Email, OTP, số điện thoại hoặc ô giới hạn số ký tự.
+- *📌 Hạn chế khi bật:* trên thanh địa chỉ hoặc ô tìm kiếm đang hiện gợi ý, đặt dấu có thể sai, ví dụ `naa` → `naâ`, `cuuwf` → `cuừu`. Gặp lỗi này thì tắt tùy chọn.
+- Ở chế độ Hook, nhấn `Backspace` khi thanh địa chỉ đang gợi ý (gõ `face`, trình duyệt gợi ý `facebook.com`) luôn chỉ tắt phần gợi ý và giữ nguyên `face`, không phụ thuộc tùy chọn này.
+- Ở chế độ [🔗 TSF](#tsf-mode), trên thanh địa chỉ Chrome/Edge `Backspace` xoá một ký tự (`face` → `fac`): lúc đang gõ, trình duyệt vẽ phần gợi ý bên ngoài ô nhập nên VKey không thấy nó. Muốn giữ chữ thì để trình duyệt chạy ở chế độ Hook.
 
 ### <span id="spellcheck">📝 9. Các tính năng kiểm tra chính tả</span>
 - ✅ **Khôi phục từ với phím sai:** *(Mặc định: Bật)* Khi bạn gõ sai chính tả tiếng Việt và nhấn phím `Space`, VKey sẽ tự động hoàn trả lại đúng các ký tự gốc đã nhập. Ví dụ: gõ nhầm `pềct` + `Space` → tự động khôi phục lại thành `perfect`.
 - ✅ **Quy tắc `đ` ở ký tự đầu (dd ↔ đ):** Khi chữ `đ` đứng ở **ký tự đầu**, gõ thêm `d` sẽ **chuyển đổi qua lại** một cách nhất quán: `d` → `đ`, rồi `đ` → `d`. Ví dụ: gõ `dm` rồi thêm `d` → `đm`; thêm `d` lần nữa → `dmd`. Nhờ vậy chữ `đ` đầu từ không bao giờ bị "kẹt" — bạn luôn quay lại được `d` gốc. *(Lưu ý: quy tắc này chỉ áp dụng cho `đ` ở ký tự đầu; các chữ `đ` ở giữa từ như trong `hđlđ` không bị ảnh hưởng.)*
 - ✅ **Loại trừ chính tả:** Cho phép bạn thêm các từ đặc biệt, viết tắt hoặc thuật ngữ chuyên ngành vào danh sách loại trừ để bộ gõ không nhận nhầm là lỗi chính tả, giúp quá trình gõ chữ trơn tru hơn. 👉 Đây cũng là cách giữ nguyên các từ viết tắt **bắt đầu bằng `đ` và có nhiều `đ` gõ liền nhau** (ví dụ `đcđt`): chỉ cần thêm từ đó vào danh sách loại trừ, VKey sẽ giữ chữ `đ` đầu thay vì tự chuyển về `d` theo quy tắc ở trên.
-- ✅ **Từ điển cá nhân (Luôn giữ từ riêng — chỉ chế độ Nâng cao):** Cho phép bảo vệ các từ lóng, từ riêng hoặc từ ít gặp (như `soà`, `khưm`, thuật ngữ...) không bị engine kiểm tra chính tả nâng cao tự động sửa thành từ khác.
+- ✅ **Từ điển cá nhân (chỉ có ở chế độ Nâng cao):** Giữ nguyên các từ lóng, tên riêng hoặc từ ít gặp (như `soà`, `khưm`) mà chế độ kiểm tra chính tả nâng cao có thể tự sửa thành từ khác.
 
-#### Cách 1: Sử dụng giao diện trực quan (Khuyên dùng)
-1. Nhấp chuột phải vào biểu tượng VKey ở khay hệ thống (System Tray) và chọn **Từ điển & Loại trừ chính tả** (hoặc mở từ cửa sổ Cài đặt).
-2. Chọn tab **Từ điển cá nhân**:
-   - **Thêm từ:** Nhập từ cần giữ nguyên vào ô văn bản (ví dụ `soà`, `khưm`, `alo`, tên riêng, thuật ngữ...), sau đó nhấn nút **Thêm** (hoặc nhấn phím `Enter`).
-   - **Sửa / Xóa:** Nhấp chọn từ trong danh sách để chỉnh sửa hoặc nhấn **Xóa** để bỏ từ đó khỏi danh sách bảo vệ.
-   - **Nạp / Xuất file:** Nhấn **Nạp từ file...** để nhập hàng loạt từ file văn bản `.txt` hoặc **Xuất ra file...** để sao lưu từ điển của bạn.
+#### Cách 1: Dùng cửa sổ Từ điển cá nhân (nên dùng)
+1. Nhấp chuột phải vào biểu tượng VKey ở khay hệ thống, chọn **Từ điển & Loại trừ chính tả**. Cũng có thể mở từ cửa sổ Cài đặt.
+2. Mở tab **Từ điển cá nhân**:
+   - **Thêm:** nhập từ cần giữ (ví dụ `soà`, `khưm`, `alo`, tên riêng, thuật ngữ) rồi nhấn **Thêm** hoặc `Enter`.
+   - **Sửa, xóa:** chọn từ trong danh sách để sửa, hoặc nhấn **Xóa** để bỏ từ đó.
+   - **Nạp, xuất file:** **Nạp từ file...** nhập nhiều từ từ một file `.txt`; **Xuất ra file...** lưu lại từ điển.
 
-   Mỗi thay đổi (Thêm, Sửa, Xóa, Nạp file, bật/tắt Kiểm tra chính tả nâng cao) được **áp dụng ngay lập tức** — không cần nhấn thêm nút "Lưu". VKey đồng bộ tức thì cho cả Hook Engine lẫn TSF mà không cần khởi động lại. Bản VKey Classic thuần C++ chỉ hiển thị giao diện **Loại trừ chính tả**; phần Từ điển cá nhân và chế độ Nâng cao chỉ có trong bản dùng engine nâng cao.
+Mọi thay đổi ở đây, kể cả bật hoặc tắt Kiểm tra chính tả nâng cao, có hiệu lực ngay mà không cần nhấn Lưu. Cả hook engine lẫn TSF đều nhận thay đổi mà không phải khởi động lại VKey. Bản VKey Classic thuần C++ chỉ có phần **Loại trừ chính tả**; Từ điển cá nhân và chế độ Nâng cao chỉ có ở bản dùng engine nâng cao.
 
-#### Cách 2: Chỉnh sửa thủ công file `user_dictionary.txt`
-File `user_dictionary.txt` nằm cùng thư mục với `config.toml` (thường là thư mục cài đặt VKey). Nếu thư mục đó không có quyền ghi, hãy đặt file trong `%APPDATA%\VKey`. File **không được tạo tự động** — bạn phải tự tạo bằng tay hoặc dùng giao diện **Từ điển cá nhân** ở Cách 1 để VKey tạo và quản lý giúp bạn.
+#### Cách 2: Sửa trực tiếp file `user_dictionary.txt`
+File nằm cùng thư mục với `config.toml`, thường là thư mục cài đặt VKey. Nếu thư mục đó không cho ghi, đặt file trong `%APPDATA%\VKey`. VKey không tự tạo file này: bạn tạo bằng tay, hoặc dùng Cách 1 để VKey tạo và quản lý file.
 
-1. Báo lỗi tự sửa tại [GitHub Issues](https://github.com/phatMT97/VKey/issues) trước khi thêm từ.
-2. Mở file bằng Notepad hoặc trình soạn thảo văn bản, thêm mỗi từ vào một dòng riêng rồi lưu dưới dạng mã hóa **UTF-8**.
-3. Khởi động lại VKey hoặc chuyển **Nâng cao → Cơ bản → Nâng cao** để nạp file mới.
+Nếu VKey tự sửa sai một từ, hãy báo tại [GitHub Issues](https://github.com/phatMT97/VKey/issues) trước khi thêm từ đó.
 
-Dòng trống và dòng bắt đầu bằng `#` được bỏ qua. (Lưu ý: Không dùng dấu `;` làm chú thích vì engine sẽ coi là lỗi). File rỗng hoặc chỉ có comment là hợp lệ và xóa danh sách bảo vệ. File sai UTF-8, có dòng không hợp lệ, quá lớn hoặc tạm thời không đọc được sẽ không làm mất danh sách hợp lệ gần nhất. Danh sách chỉ được lưu và xử lý cục bộ trên máy tính của bạn.
+1. Mở file bằng Notepad hoặc trình soạn thảo văn bản khác, viết mỗi từ trên một dòng rồi lưu với mã hóa **UTF-8**.
+2. Khởi động lại VKey, hoặc chuyển **Nâng cao → Cơ bản → Nâng cao**, để nạp file mới.
+
+Định dạng file:
+- Dòng trống và dòng bắt đầu bằng `#` được bỏ qua. Không dùng `;` để ghi chú: engine sẽ coi đó là lỗi.
+- File rỗng hoặc chỉ có ghi chú vẫn hợp lệ, và sẽ xóa danh sách từ đang giữ.
+- Nếu file sai UTF-8, có dòng không hợp lệ, quá lớn hoặc tạm thời không đọc được, VKey tiếp tục dùng danh sách hợp lệ gần nhất.
+- Danh sách chỉ được lưu và xử lý trên máy của bạn.
 
 ### <span id="hotkey-mgmt">⚡ 10. Quản lý phím tắt</span>
 - 🔸 **Khôi phục từ gốc chủ động:** Cho phép thiết lập phím tắt để ngay lập tức trả lại các ký tự gốc (raw keys) mà không cần nhấn phím cách (`Space`) hoặc đợi gõ hết từ. Ví dụ: gõ `asus` → hiển thị thành `aus` → nhấn `ESC` → lập tức khôi phục lại thành `asus`.
@@ -178,15 +186,19 @@ VKey tích hợp sâu công nghệ TSF của Windows mang lại độ tương th
 - 💬 Hỗ trợ lưu trữ các đoạn gõ tắt dài tới **20.000 ký tự**, hỗ trợ xuống dòng thoải mái.
 - 🎯 Linh hoạt tùy chọn các phím để kích hoạt (trigger) gõ tắt như: phím Cách (`Space`), `Enter`, `Tab` hoặc các phím điều hướng.
 - 🔠 **Tự động viết hoa theo phím tắt:** Với `bbh = bún bò Huế`, gõ `bbh` giữ nguyên nội dung, `Bbh` ra `Bún bò Huế`, `BBH` ra `BÚN BÒ HUẾ`. Bật thêm **Viết hoa đầu từng từ** nếu muốn `Bbh` ra `Bún Bò Huế`. Chữ hoa do tùy chọn viết hoa đầu câu tự tạo chỉ nâng đầu cụm. Xem [quy tắc gõ tắt và viết hoa](MACRO_CASING.md).
-- ↩️ **Khôi phục từ gõ tắt khi nhấn Backspace:** Ngay sau khi bung nội dung đầy đủ (ví dụ `bbh` + Space ra `bún bò Huế `), nếu bạn nhấn Backspace thì VKey sẽ xoá toàn bộ cụm từ đã bung và khôi phục lại từ gõ tắt ban đầu (`bbh`) thay vì phải xoá lùi từng chữ. Bật/tắt trong tab **Gõ tắt** (mặc định tắt).
-  - Nhấn trong vòng 4 giây, trước khi gõ phím khác hoặc đổi vị trí nhập. Undo chỉ được giữ với trigger chèn chữ như Space/dấu câu, không áp dụng sau Enter/Tab/phím điều hướng. Với Hook, undo hỗ trợ macro Unicode một dòng gửi trực tiếp; macro gửi qua clipboard, bảng mã cũ hoặc ký tự tổ hợp/emoji vẫn dùng Backspace thông thường.
+- ↩️ **Khôi phục từ gõ tắt khi nhấn Backspace:** Sau khi bung nội dung đầy đủ (ví dụ `bbh` + Space ra `bún bò Huế `), Backspace hoạt động theo hai nấc, đúng với những gì đang hiện trên màn hình. Bật/tắt trong tab **Gõ tắt** (mặc định tắt).
+  - **Lần 1** xoá dấu cách hoặc dấu câu vừa gõ, còn lại `bún bò Huế`. Gõ nhầm dấu thì chỉ cần gõ lại dấu đúng: `bbh` + Space, Backspace, `,` ra `bún bò Huế,`.
+  - **Lần 2**, khi con trỏ nằm ngay sau nội dung đã bung, xoá cả cụm và khôi phục từ gõ tắt ban đầu (`bbh`) thay vì phải xoá lùi từng chữ. Sửa từ gõ tắt rồi nhấn phím kích hoạt thì bung lại (xoá `h`, gõ `m`, Space); để nguyên rồi gõ tiếp thì VKey giữ `bbh` như bạn đã gõ.
+  - Vẫn dùng được sau khi đã gõ thêm tối đa 12 từ (chữ, dấu cách, dấu phẩy, dấu chấm đơn): xoá ngược về tới nội dung đã bung rồi nhấn Backspace thêm một lần. Giữ Backspace, bấm chuột, dùng phím điều hướng hoặc gõ ký tự khác thì VKey thôi khôi phục, Backspace xoá như bình thường.
+  - Từ gõ tắt có dấu nằm sẵn trong nó (ví dụ `tks.`) không có dấu nào để xoá trước, nên một lần Backspace là khôi phục.
+  - Undo chỉ được giữ với trigger chèn chữ như Space/dấu câu, không áp dụng sau Enter/Tab/phím điều hướng. Với Hook, undo hỗ trợ macro Unicode một dòng gửi trực tiếp; macro gửi qua clipboard, bảng mã cũ hoặc ký tự tổ hợp/emoji vẫn dùng Backspace thông thường.
 
 ### <span id="watchdog">🔁 13. Tự khởi động lại (Watchdog)</span>
 - *Mặc định: Tắt.*
 - Khi bật tính năng này, VKey sẽ tự động khởi động lại nếu bị thoát đột ngột do crash hoặc lỗi hệ thống 🛡️.
 - VKey sử dụng một chương trình giám sát riêng (`VKeyWatchdog.exe`) chạy ngầm bên cạnh. Chương trình này liên tục theo dõi "nhịp tim" (heartbeat) của VKey — nếu VKey không phản hồi trong **90 giây** (tương đương bỏ lỡ 3 lần gửi tín hiệu), watchdog sẽ tự động khởi động lại VKey.
 - Watchdog phân biệt được giữa crash thật (tự động khởi động lại) và thoát chủ ý bởi người dùng (không khởi động lại) ✅.
-- Bạn có thể bật/tắt tính năng này từ **menu chuột phải** ở khay hệ thống (traybar) → `Bật tự khởi động lại` / `Tắt tự khởi động lại`.
+- Bạn có thể bật/tắt tính năng này từ **menu chuột phải** ở khay hệ thống → `Bật tự khởi động lại` / `Tắt tự khởi động lại`.
 - *📌 Lưu ý:* Khi bật, VKey sẽ tạo một tác vụ trong **Task Scheduler** của Windows để watchdog tự khởi động cùng hệ thống khi bạn đăng nhập.
 
 ### <span id="convert-tool">🔄 14. Công cụ chuyển mã nhanh</span>
@@ -206,14 +218,17 @@ VKey cung cấp công cụ chuyển đổi bảng mã và biến đổi chữ c�
 ### <span id="startup-delay-restart">⏱️ 15. Trì hoãn khởi động & Khởi động lại bộ gõ</span>
 
 #### 🔄 Khởi động lại nhanh từ khay hệ thống (Restart VKey)
-- Khi gặp các tình huống phím bị can thiệp bởi ứng dụng khác (ví dụ: chơi game có anticheat, mở các phần mềm gõ tắt/macro ngoài như Jitbit AutoText/PhraseExpress sau VKey làm lệch hook bàn phím, hoặc sau khi reconnect Remote Desktop), bạn không cần phải thoát ra mở lại thủ công.
-- Chỉ cần **nhấp chuột phải vào icon VKey ở khay hệ thống (traybar) → chọn `Khởi động lại` (Restart)**.
-- VKey sẽ khởi chạy một phiên mới và tự động giành lại vị trí **ưu tiên cao nhất ở đầu chuỗi hook bàn phím của Windows**, giúp gõ tiếng Việt ổn định ngay lập tức.
+Khi một ứng dụng khác chen vào việc nhận phím, không cần thoát rồi mở lại VKey. Các trường hợp hay gặp: game có anticheat, phần mềm gõ tắt hoặc macro (Jitbit AutoText, PhraseExpress) mở sau VKey làm lệch hook bàn phím, hoặc vừa kết nối lại Remote Desktop.
+
+1. Nhấp chuột phải vào biểu tượng VKey ở khay hệ thống.
+2. Chọn `Khởi động lại`.
+
+VKey chạy một phiên mới và cài lại hook, nhờ đó trở về đầu chuỗi hook bàn phím của Windows.
 
 #### ⏳ Trì hoãn khởi động cùng Windows (Startup Delay)
-- *Vị trí:* Cài đặt → Tab **Hệ thống** → Ngay dưới mục **Khởi động cùng Windows**.
-- *Công dụng:* Cho phép chọn số giây trì hoãn (từ `0` đến `60` giây, khuyến nghị `3` đến `5` giây; `0 giây` nghĩa là không trì hoãn).
-- *Lý do sử dụng:* Khi máy tính vừa khởi động vào màn hình Desktop, hàng loạt phần mềm chạy nền (Discord, Steam, phần mềm diệt virus, công cụ gõ tắt bên thứ ba...) cùng đồng loạt khởi động. Nếu VKey khởi động quá sớm, các phần mềm mở sau có thể cài hook đè lên trên VKey gây xung đột phím. Tính năng trì hoãn giúp VKey đợi các phần mềm nền khác khởi động xong xuôi rồi mới nạp, đảm bảo VKey luôn nhận phím trước tiên.
+- **Vị trí:** Cài đặt → tab **Hệ thống**, ngay dưới **Khởi động cùng Windows**.
+- **Giá trị:** từ `0` đến `60` giây, nên dùng `3` đến `5` giây. `0` nghĩa là không trì hoãn.
+- **Khi nào cần:** lúc Windows vừa vào Desktop, nhiều phần mềm chạy nền khởi động cùng lúc (Discord, Steam, phần mềm diệt virus, công cụ gõ tắt). Phần mềm nào mở sau VKey có thể cài hook đè lên hook của VKey và gây xung đột phím. Khi có trì hoãn, VKey chờ các phần mềm đó mở xong rồi mới nạp, để nhận phím trước chúng.
 
 ### <span id="ui-colors">🎨 16. Icon & màu giao diện</span>
 

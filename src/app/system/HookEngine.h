@@ -14,6 +14,7 @@
 #include "core/AutoCapStateTransition.h"
 #include "core/DorionHookReclaimPolicy.h"
 #include "core/FocusApplyDecision.h"
+#include "core/MacroUndoTail.h"
 #include "core/SmartSwitchManager.h"
 #include "core/ipc/BrowserContextManager.h"
 #include "app/system/HookCommandMailbox.h"
@@ -172,13 +173,17 @@ public:
     }
 
     /// Callback fired when focus/config changes TSF ownership.
-    /// Args: (tsfActive, tsfReadonly, shouldActivateProfile).
+    /// Args: (tsfActive, tsfReadonly, shouldActivateProfile, isRealWindow).
     ///   tsfActive   = foreground app is in TSF list (full TIP consumes keys).
     ///   tsfReadonly = Hook handles keys; TSF DLL should publish doc anchor.
     ///   shouldActivateProfile = focus entered a new TSF HWND, or config made
     ///                           the current app a TSF target.
+    ///   isRealWindow = false for a helper window (tray, taskbar, a hidden
+    ///                  window owning a tray menu). Ownership still has to be
+    ///                  published for those (#242); anything that describes the
+    ///                  app to the user, like the tray "T", must skip them (#40).
     /// Fires on every applied focus change (SetOrClearFlag is idempotent).
-    using TsfModeCallback = std::function<void(bool, bool, bool)>;
+    using TsfModeCallback = std::function<void(bool, bool, bool, bool)>;
     void SetTsfModeCallback(TsfModeCallback callback) {
         tsfModeCallback_ = std::move(callback);
     }
@@ -332,6 +337,9 @@ private:
     bool ProcessKeyDown(DWORD vkCode, DWORD scanCode, DWORD flags,
                         bool preDrainShift, bool preDrainCapsLock, bool preDrainCtrl,
                         bool preDrainAlt, bool preDrainWin);
+    bool ProcessKeyDownImpl(DWORD vkCode, DWORD scanCode, DWORD flags,
+                        bool preDrainShift, bool preDrainCapsLock, bool preDrainCtrl,
+                        bool preDrainAlt, bool preDrainWin);
     bool ProcessKeyUp(DWORD vkCode, DWORD flags);
 
     // Outcome of ProcessKeyDown step extracts (H1a/H1b/H1c).
@@ -450,6 +458,7 @@ private:
 
     // Re-inject a key after auto-restore replacement
     void InjectKey(DWORD vkCode);
+    [[nodiscard]] bool ReplaceRawInBatches(std::size_t bsCount, std::wstring_view text) noexcept;
 
     // Clear per-word engine state (shared by CommitComposition, ResetComposition, TryExpandMacro)
     void ClearWordState();
@@ -462,6 +471,10 @@ private:
     // Wave 3 PR 3.2 — IsTrayOrTaskbarWindow + IsWebView2App migrated to
     // FocusOwner (focus-classification helpers; no engine state).
     void NotifyModeChange() noexcept;  // Fire modeChangeCallback_ with effective mode
+    /// The mode apps see: the user's own, unless the app is excluded or locked to V.
+    [[nodiscard]] bool EffectiveMode() const noexcept;
+    /// Take over a V/E change another process made in SharedState.
+    bool AdoptSharedMode(uint32_t sharedFlags) noexcept;
     bool VerifyExcludedState();        // Check if foreground is still excluded; clears stale flag if not
     // Wave 3 PR 3.6 — focus-classify routing under the worker-thread doctrine
     // (docs/CODING_RULES/12-worker-thread-doctrine.md §12.4).
@@ -584,6 +597,8 @@ private:
     // (ApplyConfig, ToggleVietnameseMode, SettingsDialog WM_VKEY_MODE_CHANGED
     // → HookEngine via callback) uses .store(release).
     std::atomic<bool> vietnameseMode_{true};
+    // Effective mode last written to SharedState; -1 before the first write.
+    std::atomic<int8_t> publishedMode_{-1};
     // #221: carries the definitive post-toggle mode from ToggleVietnameseMode()
     // (main/tray thread) to ApplyToggleVNOnHookThread's drain (hook thread).
     // -1 = no pending explicit toggle; 0/1 = target mode. Needed because the
@@ -668,6 +683,10 @@ private:
     // OnFocusChanged (main, via WinEventProc). Readers: ProcessKeyDown +
     // ProcessKeyUp early-return gates on the hook hot path.
     std::atomic<bool> isTsfApp_{false};       // cached: is current foreground app in TSF list?
+    // isTsfApp_ as of the last real (non-helper) window. isTsfApp_ itself
+    // follows helper windows too (#242); the icon must not, or the tray menu
+    // of a tsf_apps entry flips it to E and it stays there (#40).
+    std::atomic<bool> isRealAppTsf_{false};
     std::atomic<bool> tsfFeatureEnabled_{false}; // TIP is registered/enabled for domain routing
     // Browser extension overlay. The manager maps one fixed-size seqlock state;
     // the hook hot path normally reads only its 32-bit generation.
@@ -785,17 +804,25 @@ private:
     std::wstring committedMacroText_;
     std::size_t  committedMacroBsCount_ = 0;
 
-    // Macro undo on Backspace (issue #264)
+    // Macro undo on Backspace (issues #264, #287). macroUndoTail_ decides
+    // whether the caret is back right after the expansion; the strings here
+    // are only what the undo itself needs. Hook thread only.
     struct MacroUndoState {
         std::wstring shortcut;
         std::size_t  expansionLength{0};
-        bool         hasTrailingTrigger{false};
-        DWORD        timestamp{0};
-        bool         active{false};
     };
     MacroUndoState macroUndoState_{};
-    static constexpr DWORD kMacroUndoTimeoutMs = 4000;
+    Macro::UndoTail macroUndoTail_;
+    Macro::UndoRearmGuard macroUndoGuard_;
+    // Per-key facts for EndMacroUndoKey, reset by BeginMacroUndoKey.
+    DWORD macroUndoKeyVk_ = 0;
+    bool  macroUndoKeyDelivered_ = false;        // this key was re-sent to the app by us
+    bool  macroUndoKeyRevived_ = false;          // a committed word was reopened
+    bool  macroUndoKeyReachedPipeline_ = false;  // got past RunTopGuards
     void ClearMacroUndo() noexcept;
+    [[nodiscard]] std::size_t BeginMacroUndoKey(DWORD vkCode) noexcept;
+    void EndMacroUndoKey(DWORD vkCode, std::size_t engineCountBefore,
+                         bool ctrl, bool alt, bool win, bool eaten) noexcept;
 
     // Hooks
     // Wave 3 PR 3.1 — hook handles, thread, mailbox moved to HookLifecycle.
@@ -898,6 +925,7 @@ private:
     bool otherKeyPressed_ = false;
     bool isAutorepeatBs_ = false;        // True when VK_BACK is rapidly repeating (<80ms without KeyUp)
     bool bsPhysicallyDown_ = false;      // True while VK_BACK is held without intervening KeyUp
+    bool isHeldBs_ = false;              // This VK_BACK down came with no KeyUp since the previous one (any interval)
     DWORD lastDownVk_ = 0;               // Last key-down VK code for autorepeat detection
     DWORD lastBackspaceTs_ = 0;          // Timestamp of previous VK_BACK down
     // Latched true the moment a *second* modifier joins an existing modifier
@@ -952,6 +980,8 @@ private:
     std::atomic<uint8_t> lastInputMethod_{0};
     std::atomic<uint8_t> lastCodeTable_{0};
     void QuickSyncFromSharedState();
+    /// Every engine swap goes through here so the user dictionary follows it.
+    void RecreateEngine(const TypingConfig& config);
     void ReloadFromToml();  // Full TOML reload (macros, excluded apps, hotkeys, etc.)
     // Pre-T3 Minor 2 fix (Rule #11.3): atomic for lock-free hot-path read
     // in QuickSyncFromSharedState. Writer (slow path inside stateMutex_):

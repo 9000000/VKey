@@ -44,7 +44,7 @@ chọn đang bật và file vẫn hợp lệ. Manifest trỏ tới ứng dụng 
 duyệt kết nối, VKey kiểm tra `VKeyBrowserHost.exe` rồi chuyển tiếp kết nối tới
 file đã xác thực.
 
-## Cài trên Chrome, Edge, Brave, Vivaldi hoặc Opera
+## Cài trên Chrome, Edge, Brave, Vivaldi, Opera hoặc Cốc Cốc
 
 1. Bật **Hỗ trợ trình duyệt** trong menu **Tiện ích mở rộng** của VKey; chấp
    nhận tải file nếu được hỏi.
@@ -54,6 +54,8 @@ file đã xác thực.
    - Brave: `brave://extensions`
    - Vivaldi: `vivaldi://extensions`
    - Opera: `opera://extensions`
+   - Cốc Cốc: `coccoc://extensions` (Cốc Cốc dùng chung đăng ký native
+     messaging của Chrome nên không cần đăng ký riêng)
 3. Bật **Developer mode**.
 4. Chọn **Load unpacked** và chọn thư mục VKey-Browser có `manifest.json`.
 5. Ghim VKey Browser lên toolbar để đổi route của trang hiện tại.
@@ -141,12 +143,15 @@ Protocol 2 separates the persistent hard `route` from the session `mode`:
 `route` accepts `default`, `english`, or `tsf`. `mode` accepts `default`,
 `vietnamese`, or `english`. A hard-English route wins over `mode`.
 
-An accepted V/E toggle is returned to the owning browser connection on its next
-context heartbeat:
+An accepted V/E toggle is sent to the owning browser connection within about
+50 ms while the browser is focused:
 
 ```json
-{"ok":true,"protocol":2,"event":"mode-changed","hostname":"example.com","mode":"english"}
+{"ok":true,"protocol":2,"event":"mode-changed","hostname":"example.com","mode":"english","push":true}
 ```
+
+`push` marks a frame that is not the reply to a context message. When a context
+message arrives first, the same event is returned as its reply, without `push`.
 
 The event stores the hostname captured at toggle time, so a quick tab switch
 cannot attribute it to the next tab. Protocol 1 remains accepted for older
